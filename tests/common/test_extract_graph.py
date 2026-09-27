@@ -1,5 +1,6 @@
 """Tests for graph extraction."""
 
+import ast
 import importlib
 import os
 import shutil
@@ -11,6 +12,7 @@ import pytest
 from archunitpython.common.extraction.extract_graph import (
     _extract_imports,
     _find_python_files,
+    _import_analysis_nodes,
     _normalize,
     _resolve_exclude_patterns,
     clear_graph_cache,
@@ -24,6 +26,41 @@ from archunitpython.common.regex_factory import RegexFactory
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures")
 SAMPLE_PROJECT = os.path.join(FIXTURES_DIR, "sample_project")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import a, b\nfrom .c import d\n",
+        '@decorate(__import__("decorator"))\n'
+        'def f(x: __import__("annotation") = __import__("default")):\n'
+        '    return [__import__("item") for x in values if __import__("guard")]\n',
+        'class C(__import__("base"), metaclass=__import__("meta")):\n'
+        '    value = lambda: __import__("lambda")\n',
+        "value = f\"{__import__('embedded')}\"\n",
+        "try:\n    import optional\nexcept ImportError:\n    import fallback\n"
+        "if TYPE_CHECKING:\n    from typing import Any\n",
+        'match value:\n    case {"x": x} if __import__("guard"):\n        import matched\n',
+        'with __import__("context"):\n    import body\n',
+    ],
+)
+def test_import_analysis_nodes_preserve_standard_walk_order(source):
+    tree = ast.parse(source)
+    expected = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call, ast.If, ast.Try))
+    ]
+    assert _import_analysis_nodes(tree) == expected
+
+
+def test_import_analysis_nodes_traverse_unknown_node_types():
+    class FutureNode(ast.AST):
+        _fields = ("body",)
+
+    tree = FutureNode()
+    tree.body = ast.parse('import a\n__import__("b")\n').body
+    assert [type(node) for node in _import_analysis_nodes(tree)] == [ast.Import, ast.Call]
 
 
 class TestFindPythonFiles:
