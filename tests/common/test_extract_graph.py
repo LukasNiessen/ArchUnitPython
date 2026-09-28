@@ -93,6 +93,73 @@ def test_sibling_with_shared_path_prefix_remains_external(
     )
 
 
+def test_repeated_absolute_import_reuses_resolution_until_cache_clear(tmp_path, monkeypatch):
+    extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+    target = tmp_path / "dependency.py"
+    target.write_text("", encoding="utf-8")
+    for source_name in ("a.py", "b.py"):
+        (tmp_path / source_name).write_text("import dependency\n", encoding="utf-8")
+
+    original_isfile = os.path.isfile
+    target_probes = 0
+
+    def counted_isfile(path):
+        nonlocal target_probes
+        if _normalize(str(path)) == _normalize(str(target)):
+            target_probes += 1
+        return original_isfile(path)
+
+    monkeypatch.setattr(extraction.os.path, "isfile", counted_isfile)
+    graph = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    dependency_edges = [
+        edge
+        for edge in graph
+        if edge.target == _normalize(str(target)) and edge.source != edge.target
+    ]
+    assert len(dependency_edges) == 2
+    assert all(not edge.external for edge in dependency_edges)
+    assert target_probes == 1
+
+    extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert target_probes == 2
+
+
+def test_absolute_resolution_cache_refreshes_when_target_appears(tmp_path):
+    source = tmp_path / "service.py"
+    source.write_text("import dependency\n", encoding="utf-8")
+
+    before = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert any(edge.target == "dependency" and edge.external for edge in before)
+
+    target = tmp_path / "dependency.py"
+    target.write_text("", encoding="utf-8")
+    after = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert any(
+        edge.target == _normalize(str(target)) and not edge.external for edge in after
+    )
+
+
+def test_relative_resolution_is_source_specific_with_session_cache(tmp_path):
+    expected_targets = set()
+    for package_name in ("first", "second"):
+        package = tmp_path / package_name
+        package.mkdir()
+        (package / "service.py").write_text("from . import dependency\n", encoding="utf-8")
+        target = package / "dependency.py"
+        target.write_text("", encoding="utf-8")
+        expected_targets.add(_normalize(str(target)))
+
+    graph = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    actual_targets = {
+        edge.target
+        for edge in graph
+        if edge.source.endswith("/service.py")
+        and edge.source != edge.target
+        and not edge.external
+    }
+    assert actual_targets == expected_targets
+
+
 class TestFindPythonFiles:
     def test_finds_all_py_files(self):
         files = _find_python_files(SAMPLE_PROJECT, ["__pycache__"])

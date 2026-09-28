@@ -99,6 +99,7 @@ class _ExtractionSession:
     extended_dependencies: bool
     edges_by_file: dict[str, list[Edge]] = field(default_factory=dict)
     selected_files: dict[tuple[Filter, ...], list[str]] = field(default_factory=dict)
+    absolute_resolutions: dict[str, tuple[str, bool]] = field(default_factory=dict)
     module_index: dict[str, str] | None = None
     """Dotted module name -> project file, built on first use (extended dependencies)."""
     directory_entries: dict[str, frozenset[str]] = field(default_factory=dict)
@@ -379,7 +380,12 @@ def _extract_file_edges(session: _ExtractionSession, file_path: str) -> list[Edg
         targets = (
             _resolve_extended_import_targets(located_import, file_path, session)
             if extended
-            else _resolve_import_targets(located_import, file_path, session.project_path)
+            else _resolve_import_targets(
+                located_import,
+                file_path,
+                session.project_path,
+                absolute_resolutions=session.absolute_resolutions,
+            )
         )
         for resolved, is_external in targets:
             if resolved and resolved != source_label:
@@ -1278,6 +1284,7 @@ def _resolve_import(
     source_file: str,
     project_root: str,
     kind: ImportKind,
+    absolute_resolutions: dict[str, tuple[str, bool]] | None = None,
 ) -> tuple[str, bool]:
     """Resolve an import name to an absolute file path.
 
@@ -1291,14 +1298,23 @@ def _resolve_import(
         # Relative import
         return _resolve_relative_import(import_name, source_file, project_root)
 
-    # Absolute import: try to resolve within the project
-    return _resolve_absolute_import(import_name, project_root)
+    # Absolute targets are independent of the source file within this session.
+    if absolute_resolutions is not None:
+        cached = absolute_resolutions.get(import_name)
+        if cached is not None:
+            return cached
+    resolved = _resolve_absolute_import(import_name, project_root)
+    if absolute_resolutions is not None:
+        absolute_resolutions[import_name] = resolved
+    return resolved
 
 
 def _resolve_import_targets(
     import_: _LocatedImport,
     source_file: str,
     project_root: str,
+    *,
+    absolute_resolutions: dict[str, tuple[str, bool]] | None = None,
 ) -> list[tuple[str, bool]]:
     """Resolve an import, including namespace-package submodule aliases."""
     resolution_kind = import_.resolution_kind or import_.import_kind
@@ -1307,6 +1323,7 @@ def _resolve_import_targets(
         source_file,
         project_root,
         resolution_kind,
+        absolute_resolutions,
     )
     if is_external and import_.fallback_module_name is not None:
         fallback, fallback_is_external = _resolve_import(
@@ -1314,6 +1331,7 @@ def _resolve_import_targets(
             source_file,
             project_root,
             resolution_kind,
+            absolute_resolutions,
         )
         if fallback and not fallback_is_external:
             resolved, is_external = fallback, False
@@ -1329,6 +1347,7 @@ def _resolve_import_targets(
             source_file,
             project_root,
             resolution_kind,
+            absolute_resolutions,
         )
         alias_targets.append((alias_resolved, alias_is_external))
         found_internal_alias = found_internal_alias or not alias_is_external
