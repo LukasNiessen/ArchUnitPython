@@ -71,6 +71,35 @@ class TestDependOnFiles:
         dep_violations = [v for v in violations if isinstance(v, ViolatingFileDependency)]
         assert len(dep_violations) > 0
 
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "import example.shared.theme",
+            "from example.shared.theme import VALUE",
+            "from example.shared import theme",
+            "from ..shared import theme",
+        ],
+    )
+    def test_should_not_depend_on_submodule_regardless_of_import_form(self, tmp_path, statement):
+        for package in ("example", "example/core", "example/shared"):
+            package_path = tmp_path / package
+            package_path.mkdir()
+            (package_path / "__init__.py").touch()
+        (tmp_path / "example/shared/theme.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (tmp_path / "example/core/consumer.py").write_text(f"{statement}\n", encoding="utf-8")
+
+        violations = (
+            project_files(str(tmp_path))
+            .in_path("example/core/consumer.py")
+            .should_not()
+            .depend_on_files()
+            .in_path("example/shared/theme.py")
+            .check()
+        )
+
+        assert len(violations) == 1
+        assert isinstance(violations[0], ViolatingFileDependency)
+
 
 class TestDependOnExternalModules:
     def setup_method(self):

@@ -558,6 +558,110 @@ class TestDynamicImportGraphHandling:
         assert ImportKind.DYNAMIC_IMPORT in edges[0].import_kinds
 
 
+class TestRegularPackageFromImports:
+    @pytest.fixture
+    def package(self, tmp_path):
+        package = tmp_path / "example/shared"
+        package.mkdir(parents=True)
+        (package.parent / "__init__.py").touch()
+        (package / "__init__.py").write_text("VERSION = '1.0'\n", encoding="utf-8")
+        (package / "theme.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (package / "widgets").mkdir()
+        (package / "widgets/__init__.py").touch()
+        return package
+
+    @pytest.mark.parametrize(
+        ("statement", "kind"),
+        [
+            ("from example.shared import theme as style, widgets, VERSION", ImportKind.FROM_IMPORT),
+            ("from .shared import theme as style, widgets, VERSION", ImportKind.RELATIVE_IMPORT),
+        ],
+    )
+    def test_from_import_keeps_package_and_adds_only_submodules(
+        self, tmp_path, package, statement, kind
+    ):
+        consumer = tmp_path / "example/consumer.py"
+        consumer.write_text(f"{statement}\n", encoding="utf-8")
+
+        edges = [
+            edge
+            for edge in extract_graph(str(tmp_path))
+            if edge.source == consumer.as_posix() and edge.target != edge.source
+        ]
+
+        assert {edge.target for edge in edges} == {
+            (package / target).as_posix()
+            for target in ("__init__.py", "theme.py", "widgets/__init__.py")
+        }
+        assert all(not edge.external and edge.import_kinds == (kind,) for edge in edges)
+
+    @pytest.mark.parametrize(
+        ("source", "kinds"),
+        [
+            (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    from .shared import theme\n",
+                (ImportKind.TYPE_IMPORT,),
+            ),
+            (
+                "try:\n    from .shared import theme\nexcept ImportError:\n    pass\n",
+                (ImportKind.CONDITIONAL_IMPORT, ImportKind.RELATIVE_IMPORT),
+            ),
+        ],
+    )
+    def test_submodule_edge_keeps_import_classification(self, tmp_path, package, source, kinds):
+        consumer = tmp_path / "example/consumer.py"
+        consumer.write_text(source, encoding="utf-8")
+        target = (package / "theme.py").as_posix()
+
+        edges = [
+            edge
+            for edge in extract_graph(str(tmp_path))
+            if edge.source == consumer.as_posix() and edge.target == target
+        ]
+        assert len(edges) == 1
+        assert set(edges[0].import_kinds) == set(kinds)
+
+        runtime_graph = extract_graph(
+            str(tmp_path), options=CheckOptions(ignore_type_checking_imports=True)
+        )
+        assert any(
+            edge.source == consumer.as_posix() and edge.target == target for edge in runtime_graph
+        ) == (ImportKind.TYPE_IMPORT not in kinds)
+
+    def test_archignore_removes_submodule_edge_but_keeps_package_edge(self, tmp_path, package):
+        consumer = tmp_path / "example/consumer.py"
+        consumer.write_text("from example.shared import theme\n", encoding="utf-8")
+        (tmp_path / ".archignore").write_text("example/shared/theme.py\n", encoding="utf-8")
+
+        targets = {
+            edge.target
+            for edge in extract_graph(str(tmp_path))
+            if edge.source == consumer.as_posix() and edge.target != edge.source
+        }
+
+        assert targets == {(package / "__init__.py").as_posix()}
+
+    def test_from_import_does_not_find_submodules_in_a_shadowed_package(self, tmp_path):
+        project = tmp_path / "example"
+        package = project / "example"
+        package.mkdir(parents=True)
+        (project / "__init__.py").touch()
+        (project / "theme.py").touch()
+        (package / "__init__.py").write_text("theme = 'dark'\n", encoding="utf-8")
+        consumer = project / "consumer.py"
+        consumer.write_text("from example import theme\n", encoding="utf-8")
+
+        targets = {
+            edge.target
+            for edge in extract_graph(str(project))
+            if edge.source == consumer.as_posix() and edge.target != edge.source
+        }
+
+        assert targets == {(package / "__init__.py").as_posix()}
+
+
 class TestNamespacePackageGraphHandling:
     def setup_method(self):
         clear_graph_cache()
