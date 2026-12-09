@@ -671,6 +671,8 @@ def _resolve_import(
     source_file: str,
     project_root: str,
     kind: ImportKind,
+    *,
+    allow_prefix_fallback: bool = True,
 ) -> tuple[str, bool]:
     """Resolve an import name to an absolute file path.
 
@@ -685,7 +687,9 @@ def _resolve_import(
         return _resolve_relative_import(import_name, source_file, project_root)
 
     # Absolute import: try to resolve within the project
-    return _resolve_absolute_import(import_name, project_root)
+    return _resolve_absolute_import(
+        import_name, project_root, allow_prefix_fallback=allow_prefix_fallback
+    )
 
 
 def _resolve_import_targets(
@@ -693,7 +697,7 @@ def _resolve_import_targets(
     source_file: str,
     project_root: str,
 ) -> list[tuple[str, bool]]:
-    """Resolve an import, including namespace-package submodule aliases."""
+    """Resolve an import and any submodules named by a from-import."""
     resolution_kind = import_.resolution_kind or import_.import_kind
     resolved, is_external = _resolve_import(
         import_.module_name,
@@ -710,11 +714,11 @@ def _resolve_import_targets(
         )
         if fallback and not fallback_is_external:
             resolved, is_external = fallback, False
-    if not is_external or not import_.aliases:
+    if not import_.aliases or (not is_external and not resolved.endswith("/__init__.py")):
         return [(resolved, is_external)]
 
+    package_prefix = resolved.removesuffix("__init__.py")
     alias_targets: list[tuple[str, bool]] = []
-    found_internal_alias = False
     for alias in import_.aliases:
         alias_module = _join_import_alias(import_.module_name, alias)
         alias_resolved, alias_is_external = _resolve_import(
@@ -722,11 +726,17 @@ def _resolve_import_targets(
             source_file,
             project_root,
             resolution_kind,
+            allow_prefix_fallback=is_external,
         )
-        alias_targets.append((alias_resolved, alias_is_external))
-        found_internal_alias = found_internal_alias or not alias_is_external
+        # A local package takes precedence over packages in other search roots.
+        if is_external or (not alias_is_external and alias_resolved.startswith(package_prefix)):
+            alias_targets.append((alias_resolved, alias_is_external))
 
-    if found_internal_alias:
+    # A resolved package keeps its edge. An alias without an exact match is an
+    # imported attribute, not another dependency on the package initializer.
+    if not is_external:
+        return [(resolved, False), *alias_targets]
+    if any(not alias_is_external for _, alias_is_external in alias_targets):
         return alias_targets
     return [(resolved, is_external)]
 
@@ -781,6 +791,8 @@ def _resolve_relative_import(
 def _resolve_absolute_import(
     import_name: str,
     project_root: str,
+    *,
+    allow_prefix_fallback: bool = True,
 ) -> tuple[str, bool]:
     """Resolve an absolute import within the project."""
     parts = import_name.split(".")
@@ -793,8 +805,9 @@ def _resolve_absolute_import(
     if parent and parent != project_root:
         search_roots.append(parent)
 
+    prefix_lengths = range(len(parts), 0, -1) if allow_prefix_fallback else (len(parts),)
     for root in search_roots:
-        for i in range(len(parts), 0, -1):
+        for i in prefix_lengths:
             path_parts = parts[:i]
             candidate_base = os.path.join(root, *path_parts)
 
