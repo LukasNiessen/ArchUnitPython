@@ -62,15 +62,24 @@ def project(tmp_path, monkeypatch):
     clear_graph_cache()
 
 
+# Python 3.10's fnmatch names its groups with a global counter, so one glob compiles to
+# different group names (g1, g2, ...) on each call. Compare messages without those numbers.
+_GROUP_NUMBER = re.compile(r"\(\?P([<=])g\d+")
+
+
+def _without_group_numbers(text: str) -> str:
+    return _GROUP_NUMBER.sub(r"(?P\1g", text)
+
+
 def failure(rule) -> str:
     with pytest.raises(AssertionError) as raised:
         assert_passes(rule, color=False)
-    return str(raised.value)
+    return _without_group_numbers(str(raised.value))
 
 
 def glob(pattern: str) -> str:
     """The regex a glob compiles to; it differs between Python versions."""
-    return fnmatch.translate(pattern)
+    return _without_group_numbers(fnmatch.translate(pattern))
 
 
 def test_file_dependency_golden():
