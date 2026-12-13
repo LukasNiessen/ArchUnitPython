@@ -3,8 +3,12 @@
 import os
 import re
 
+import pytest
+
+from archunitpython.common.assertion.violation import EmptyTestViolation
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
 from archunitpython.common.extraction.graph import Edge
+from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.projection.types import ProjectedEdge
 from archunitpython.slices.assertion.admissible_edges import (
     CoherenceOptions,
@@ -14,6 +18,7 @@ from archunitpython.slices.assertion.admissible_edges import (
 )
 from archunitpython.slices.fluentapi.slices import project_slices
 from archunitpython.slices.projection.slicing_projections import (
+    compile_slice_pattern,
     identity,
     slice_by_file_suffix,
     slice_by_pattern,
@@ -291,3 +296,78 @@ class TestSlicesFluentAPI:
         assert len(edge_violations) == 1
         assert edge_violations[0].projected_edge.source_label == "services"
         assert edge_violations[0].projected_edge.target_label == "models"
+
+    def test_slice_definition_matching_no_file_is_an_empty_test(self):
+        rules = [
+            project_slices(FIXTURES_DIR)
+            .defined_by("nowhere/(**)/")
+            .should_not()
+            .contain_dependency("a", "b"),
+            project_slices(FIXTURES_DIR)
+            .defined_by_regex(re.compile(r"/nowhere/([^/]+)/"))
+            .should()
+            .adhere_to_diagram("@startuml\n@enduml\n"),
+        ]
+
+        for rule in rules:
+            violations = rule.check()
+            assert len(violations) == 1
+            assert isinstance(violations[0], EmptyTestViolation)
+            assert rule.check(CheckOptions(allow_empty_tests=True)) == []
+
+    @pytest.mark.parametrize(
+        ("pattern", "example"),
+        [("app/**/", "app/(**)/"), ("app/*/*.py", "app/(**)/*.py"), ("app/", "src/(**)/")],
+    )
+    def test_slice_pattern_without_a_group_is_an_error(self, pattern, example):
+        with pytest.raises(ValueError) as error:
+            project_slices(FIXTURES_DIR).defined_by(pattern)
+
+        assert str(error.value) == (
+            f"slice pattern '{pattern}' has no (**) group, so it cannot name slices; "
+            f"write the part of the path that names a slice as (**), e.g. '{example}'"
+        )
+
+    def test_slice_regex_without_a_group_is_an_error(self):
+        with pytest.raises(ValueError) as error:
+            project_slices(FIXTURES_DIR).defined_by_regex(re.compile(r"/src/[^/]+/"))
+
+        assert str(error.value) == (
+            "slice regex //src/[^/]+// has no capture group, so it cannot name slices; "
+            "capture the part of the path that names a slice, e.g. /src/([^/]+)/"
+        )
+
+    def test_rule_sentences(self):
+        puml_path = os.path.join(FIXTURES_DIR, "architecture.puml")
+        positive = (
+            project_slices(FIXTURES_DIR)
+            .defined_by("sample_project/(**)/")
+            .should()
+            .ignoring_orphan_slices()
+            .adhere_to_diagram_in_file(puml_path)
+        )
+        negative = (
+            project_slices(FIXTURES_DIR)
+            .defined_by_regex(re.compile(r"/([^/]+)/[^/]+\.py$"))
+            .should_not()
+            .contain_dependency("models", "controllers")
+        )
+
+        assert positive._describe().sentence == (
+            "slices defined by 'sample_project/(**)/' should adhere to diagram "
+            "'tests/fixtures/sample_project/architecture.puml', ignoring orphan slices"
+        )
+        assert positive._describe().compiled == (
+            ("sample_project/(**)/", "sample_project/([^/]+)/"),
+        )
+        assert negative._describe().sentence == (
+            r"slices defined by //([^/]+)/[^/]+\.py$/ should not contain a dependency "
+            "from 'models' to 'controllers'"
+        )
+        assert negative._describe().compiled == ()
+
+
+class TestCompileSlicePattern:
+    def test_compiles_placeholders(self):
+        assert compile_slice_pattern("src/(**)/").pattern == "src/([^/]+)/"
+        assert compile_slice_pattern("src/**/(**)/*.py").pattern == r"src/.*/([^/]+)/[^/]*\.py"

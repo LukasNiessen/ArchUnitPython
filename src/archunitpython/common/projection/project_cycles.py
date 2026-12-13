@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from archunitpython.common.extraction.graph import Edge
 from archunitpython.common.projection.cycles.cycles import calculate_cycles
 from archunitpython.common.projection.cycles.model import NumberEdge
+from archunitpython.common.projection.cycles.shortest_cycles import calculate_shortest_cycles
 from archunitpython.common.projection.edge_projections import per_internal_edge
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.projection.types import ProjectedEdge
@@ -19,8 +22,17 @@ def project_internal_cycles(graph: list[Edge]) -> ProjectedCycles:
 
 
 def project_cycles(edges: list[ProjectedEdge]) -> ProjectedCycles:
-    """Find cycles in a list of projected edges."""
+    """Find every simple cycle. Their number can grow exponentially with the graph."""
     return _CycleProcessor().find_cycles(edges)
+
+
+def project_shortest_cycles(edges: list[ProjectedEdge]) -> ProjectedCycles:
+    """For every node on a cycle, the shortest cycle through it.
+
+    See ``calculate_shortest_cycles``: at most one cycle per node, and together they
+    pass through every node that is on a cycle.
+    """
+    return _CycleProcessor().find_cycles(edges, calculate_shortest_cycles)
 
 
 class _CycleProcessor:
@@ -31,9 +43,13 @@ class _CycleProcessor:
         self._id_to_label: dict[int, str] = {}
         self._source_edges: list[ProjectedEdge] = []
 
-    def find_cycles(self, edges: list[ProjectedEdge]) -> ProjectedCycles:
+    def find_cycles(
+        self,
+        edges: list[ProjectedEdge],
+        calculate: Callable[[list[NumberEdge]], list[list[NumberEdge]]] = calculate_cycles,
+    ) -> ProjectedCycles:
         domain_edges = self._to_domain(edges)
-        cycles = calculate_cycles(domain_edges)
+        cycles = calculate(domain_edges)
         return self._from_domain(cycles)
 
     def _to_domain(self, edges: list[ProjectedEdge]) -> list[NumberEdge]:
@@ -62,19 +78,16 @@ class _CycleProcessor:
 
     def _from_domain(self, cycles: list[list[NumberEdge]]) -> ProjectedCycles:
         result: ProjectedCycles = []
+        # The first projected edge per label pair, looked up once instead of per cycle edge.
+        by_labels: dict[tuple[str, str], ProjectedEdge] = {}
+        for source_edge in self._source_edges:
+            by_labels.setdefault((source_edge.source_label, source_edge.target_label), source_edge)
 
         for cycle in cycles:
             projected_cycle: list[ProjectedEdge] = []
             for e in cycle:
-                source_label = self._id_to_label[e.from_node]
-                target_label = self._id_to_label[e.to_node]
-                found = next(
-                    (
-                        se
-                        for se in self._source_edges
-                        if se.source_label == source_label and se.target_label == target_label
-                    ),
-                    None,
+                found = by_labels.get(
+                    (self._id_to_label[e.from_node], self._id_to_label[e.to_node])
                 )
                 if found:
                     projected_cycle.append(found)

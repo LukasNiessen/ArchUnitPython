@@ -98,7 +98,7 @@ class TestAssertPasses:
             .because("controllers should stay thin")
         )
 
-        with pytest.raises(AssertionError, match="Because: controllers should stay thin"):
+        with pytest.raises(AssertionError, match="Because:  controllers should stay thin"):
             assert_passes(rule)
 
 
@@ -116,9 +116,9 @@ class TestFormatViolations:
                 ProjectedEdge(source_label="b.py", target_label="a.py"),
             ]
         )
-        result = format_violations([violation])
+        result = format_violations([violation], color=False)
         assert "1 architecture violation" in result
-        assert "Circular dependency" in result
+        assert "  1. a.py -> b.py\n     b.py -> a.py" in result
 
     def test_with_because_rationale(self):
         from archunitpython.common.projection.types import ProjectedEdge
@@ -130,7 +130,7 @@ class TestFormatViolations:
             ]
         )
         result = format_violations([violation], because="cycles make changes risky")
-        assert "Because: cycles make changes risky" in result
+        assert "Because:  cycles make changes risky" in result
 
 
 class TestSelfTesting:

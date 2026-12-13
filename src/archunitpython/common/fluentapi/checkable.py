@@ -28,7 +28,21 @@ class RuleRationaleMixin:
     _because_reason: str | None = None
 
     def because(self: T, reason: str) -> T:
-        """Attach a rationale explaining why the rule exists."""
+        """Attach a rationale explaining why the rule exists.
+
+        The rationale is printed as ``Because:`` when the rule fails.
+
+        Args:
+            reason: Why the rule exists. Surrounding whitespace is removed.
+
+        Returns:
+            The same rule, so the chain can continue.
+
+        Raises:
+            ValueError: If the reason is not a string or is empty after trimming.
+        """
+        if not isinstance(reason, str):
+            raise ValueError(f"Rule rationale must be a string, got {type(reason).__name__}.")
         reason = reason.strip()
         if not reason:
             raise ValueError("Rule rationale must not be empty.")

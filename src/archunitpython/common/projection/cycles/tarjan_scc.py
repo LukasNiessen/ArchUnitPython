@@ -5,78 +5,78 @@ from __future__ import annotations
 from archunitpython.common.projection.cycles.model import NumberEdge
 
 
-class _Vertex:
-    """Internal vertex representation for Tarjan's algorithm."""
-
-    def __init__(self, node_id: int) -> None:
-        self.id = node_id
-        self.index = -1
-        self.lowlink = -1
-        self.neighbours: list[int] = []
-
-
 class TarjanSCC:
     """Tarjan's algorithm for finding strongly connected components."""
 
     def find_strongly_connected_components(self, edges: list[NumberEdge]) -> list[list[NumberEdge]]:
         """Find all strongly connected components in the graph.
 
-        Returns a list of edge lists, where each inner list contains
-        the edges belonging to one SCC. Only SCCs with edges are returned.
+        Returns, per component, the edges between its nodes (in input order);
+        components without such edges (a single node without a self-loop) are
+        left out. Components come in the order Tarjan's algorithm completes them,
+        visiting nodes in the order they first appear in the edges. The depth-first
+        search keeps its own stack, so long dependency chains cannot exceed
+        Python's recursion limit.
         """
-        self._graph: dict[int, _Vertex] = {}
-        self._index = 0
-        self._stack: list[_Vertex] = []
-        self._sccs: list[list[NumberEdge]] = []
-        self._edges = edges
-
-        self._init(edges)
-
-        for vertex in self._graph.values():
-            if vertex.index < 0:
-                self._visit(vertex)
-
-        return self._sccs
-
-    def _init(self, edges: list[NumberEdge]) -> None:
-        """Build adjacency representation from edges."""
+        neighbours: dict[int, list[int]] = {}
+        known: set[tuple[int, int]] = set()
         for edge in edges:
-            if edge.from_node not in self._graph:
-                self._graph[edge.from_node] = _Vertex(edge.from_node)
-            if edge.to_node not in self._graph:
-                self._graph[edge.to_node] = _Vertex(edge.to_node)
+            targets = neighbours.setdefault(edge.from_node, [])
+            neighbours.setdefault(edge.to_node, [])
+            if (edge.from_node, edge.to_node) not in known:
+                known.add((edge.from_node, edge.to_node))
+                targets.append(edge.to_node)
 
-            v = self._graph[edge.from_node]
-            if edge.to_node not in v.neighbours:
-                v.neighbours.append(edge.to_node)
+        index: dict[int, int] = {}
+        lowlink: dict[int, int] = {}
+        component_of: dict[int, int] = {}
+        stack: list[int] = []
+        on_stack: set[int] = set()
+        component_count = 0
 
-    def _visit(self, vertex: _Vertex) -> None:
-        """DFS visit for Tarjan's algorithm."""
-        vertex.index = self._index
-        vertex.lowlink = self._index
-        self._index += 1
-        self._stack.append(vertex)
+        def open_node(node: int) -> None:
+            order = len(index)
+            index[node] = order
+            lowlink[node] = order
+            stack.append(node)
+            on_stack.add(node)
 
-        for neighbour_id in vertex.neighbours:
-            w = self._graph[neighbour_id]
-            if w.index < 0:
-                self._visit(w)
-                vertex.lowlink = min(vertex.lowlink, w.lowlink)
-            elif w in self._stack:
-                vertex.lowlink = min(vertex.lowlink, w.index)
+        for root in neighbours:
+            if root in index:
+                continue
+            open_node(root)
+            # Each frame is [node, position of the next neighbour to visit].
+            frames: list[list[int]] = [[root, 0]]
+            while frames:
+                frame = frames[-1]
+                node, position = frame
+                targets = neighbours[node]
+                if position < len(targets):
+                    frame[1] = position + 1
+                    neighbour = targets[position]
+                    if neighbour not in index:
+                        open_node(neighbour)
+                        frames.append([neighbour, 0])
+                    elif neighbour in on_stack:
+                        lowlink[node] = min(lowlink[node], index[neighbour])
+                    continue
 
-        if vertex.lowlink == vertex.index:
-            scc_vertices: list[_Vertex] = []
-            while True:
-                w = self._stack.pop()
-                scc_vertices.append(w)
-                if w.id == vertex.id:
-                    break
+                frames.pop()
+                if lowlink[node] == index[node]:
+                    while True:
+                        member = stack.pop()
+                        on_stack.discard(member)
+                        component_of[member] = component_count
+                        if member == node:
+                            break
+                    component_count += 1
+                if frames:
+                    parent = frames[-1][0]
+                    lowlink[parent] = min(lowlink[parent], lowlink[node])
 
-            if scc_vertices:
-                scc_ids = {v.id for v in scc_vertices}
-                scc_edges = [
-                    e for e in self._edges if e.from_node in scc_ids and e.to_node in scc_ids
-                ]
-                if scc_edges:
-                    self._sccs.append(scc_edges)
+        components: list[list[NumberEdge]] = [[] for _ in range(component_count)]
+        for edge in edges:
+            component = component_of[edge.from_node]
+            if component == component_of[edge.to_node]:
+                components[component].append(edge)
+        return [component for component in components if component]

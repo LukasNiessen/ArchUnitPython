@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -15,6 +15,20 @@ class ImportKind(Enum):
     DYNAMIC_IMPORT = "dynamic"  # __import__('foo') / importlib.import_module()
     TYPE_IMPORT = "type"  # inside TYPE_CHECKING block
     CONDITIONAL_IMPORT = "conditional"  # inside try/except ImportError
+
+
+@dataclass(frozen=True)
+class ImportLocation:
+    """Where a dependency is referenced in the source file."""
+
+    line: int
+    """1-based line number."""
+
+    column: int
+    """1-based column, counted in characters."""
+
+    specifier: str
+    """The reference as written in the source, on one line (e.g. ``from app.db import db``)."""
 
 
 @dataclass(frozen=True)
@@ -35,6 +49,9 @@ class Edge:
 
     import_kinds: tuple[ImportKind, ...] = ()
     """The types of import statements creating this edge."""
+
+    locations: tuple[ImportLocation, ...] = field(default=(), compare=False)
+    """Every place in the source file that creates this edge, in source order."""
 
 
 Graph = list[Edge]

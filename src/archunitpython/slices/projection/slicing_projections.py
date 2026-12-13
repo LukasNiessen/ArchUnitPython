@@ -29,14 +29,7 @@ def slice_by_pattern(pattern: str) -> MapFunction:
     Args:
         pattern: A pattern string containing (**) as the slice capture group.
     """
-    # Convert the pattern to regex:
-    # - Escape special regex chars except (**)
-    # - Replace (**) with a capture group
-    escaped = _escape_for_regexp(pattern)
-    regex_str = escaped.replace(r"\(\*\*\)", "([^/]+)")
-    # Replace remaining ** with .* and * with [^/]*
-    regex_str = regex_str.replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
-    regex = re.compile(regex_str)
+    regex = compile_slice_pattern(pattern)
 
     def mapper(edge: Edge) -> MappedEdge | None:
         if edge.external or edge.source == edge.target:
@@ -53,6 +46,16 @@ def slice_by_pattern(pattern: str) -> MapFunction:
         return MappedEdge(source_label=source_label, target_label=target_label)
 
     return mapper
+
+
+def compile_slice_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile a slice pattern such as 'src/(**)/' to the regex that extracts slice names."""
+    # Escape special regex chars, then replace (**) with a capture group,
+    # remaining ** with .* and * with [^/]*.
+    escaped = _escape_for_regexp(pattern)
+    regex_str = escaped.replace(r"\(\*\*\)", "([^/]+)")
+    regex_str = regex_str.replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    return re.compile(regex_str)
 
 
 def slice_by_regex(regexp: re.Pattern[str]) -> MapFunction:
