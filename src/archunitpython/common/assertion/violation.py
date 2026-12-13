@@ -14,8 +14,17 @@ class Violation:
 
 @dataclass
 class EmptyTestViolation(Violation):
-    """Violation raised when no files match the specified filter patterns."""
+    """Violation raised when a rule's selection matches nothing.
+
+    Attributes:
+        filters: The filters (or patterns) of the empty selection.
+        message: Short description of the empty selection.
+        is_negated: Whether the rule was negated.
+        noun: What the selection selects, in singular (``"file"``, ``"class"`` or
+            ``"file with a class"``).
+    """
 
     filters: list[Any]
     message: str
     is_negated: bool = False
+    noun: str = "file"

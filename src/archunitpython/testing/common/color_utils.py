@@ -7,14 +7,27 @@ import sys
 
 
 def _supports_color() -> bool:
-    """Check if the terminal supports ANSI colors."""
-    if "NO_COLOR" in os.environ or os.environ.get("CI", "").lower() == "true":
+    """Decide whether output gets ANSI colors. Colors are for terminals only.
+
+    In this order: ``NO_COLOR`` set to a non-empty value turns colors off;
+    ``FORCE_COLOR`` turns them on, unless it is ``0`` or ``false`` (then off);
+    ``CI=true`` and ``TERM=dumb`` turn them off; otherwise colors are on when
+    standard output is a terminal. Output that a program reads (a coding agent
+    running the tests, a log file) therefore stays free of escape codes.
+    """
+    if os.environ.get("NO_COLOR"):
+        return False
+    force_color = os.environ.get("FORCE_COLOR")
+    if force_color is not None:
+        return force_color.strip().lower() not in {"0", "false"}
+    if os.environ.get("CI", "").lower() == "true":
         return False
     if os.environ.get("TERM") == "dumb":
         return False
-    if not hasattr(sys.stdout, "isatty"):
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):
         return False
-    return sys.stdout.isatty()
 
 
 def _wrap(code: str, text: str) -> str:
@@ -28,8 +41,12 @@ class ColorUtils:
 
     @staticmethod
     def style(text: str, code: str, enabled: bool | None = None) -> str:
-        """Style text with automatic detection or an explicit color choice."""
-        if enabled is False or "NO_COLOR" in os.environ:
+        """Style text with automatic detection or an explicit color choice.
+
+        ``enabled=None`` detects (see ``_supports_color``); ``False`` keeps the text
+        plain; ``True`` colors it unless ``NO_COLOR`` is set to a non-empty value.
+        """
+        if not text or enabled is False or os.environ.get("NO_COLOR"):
             return text
         if enabled is None and not _supports_color():
             return text

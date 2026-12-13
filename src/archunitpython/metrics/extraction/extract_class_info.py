@@ -74,7 +74,7 @@ def extract_enhanced_class_info(
 def _process_source_file(file_path: str) -> list[ClassInfo]:
     """Extract ClassInfo from a single Python file."""
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
             source = f.read()
     except (OSError, IOError):
         return []
@@ -108,7 +108,7 @@ def _process_source_file_enhanced(file_path: str) -> FileAnalysisResult:
     result = FileAnalysisResult(file_path=norm_path)
 
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
             source = f.read()
     except (OSError, IOError):
         return result

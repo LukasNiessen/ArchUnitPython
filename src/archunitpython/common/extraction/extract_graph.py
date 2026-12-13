@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import io
 import os
 import re
+import tokenize
 from dataclasses import dataclass, field
 
-from archunitpython.common.extraction.graph import Edge, Graph, ImportKind
+from archunitpython.common.extraction.graph import Edge, Graph, ImportKind, ImportLocation
 from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.logging.inspection import debug, debug_enabled
 from archunitpython.common.pattern_matching import matches_all_patterns
@@ -40,15 +42,34 @@ _IGNORE_DIRECTIVE_REGEX = re.compile(
     r"(?P<modules>(?:\s+[\w.]+)*)\s*$"
 )
 
+# Calls that import the module named by their first argument, by qualified name.
+_IMPORT_MODULE_FUNCTIONS = frozenset({"importlib.import_module", "import_module"})
+_DUNDER_IMPORT_FUNCTIONS = frozenset({"__import__", "builtins.__import__", "importlib.__import__"})
+
 
 @dataclass(frozen=True)
 class _LocatedImport:
     module_name: str
     import_kind: ImportKind
     line_number: int
+    column: int
+    """1-based character column of the reference."""
+    specifier: str
+    """The reference as written in the source, collapsed to one line."""
     resolution_kind: ImportKind | None = None
     fallback_module_name: str | None = None
     aliases: tuple[str, ...] = ()
+    is_reference: bool = False
+    """An attribute chain through an imported name (``app.db.query``), not an import."""
+
+
+@dataclass(frozen=True)
+class _ImportBinding:
+    """A name bound by an import statement, used to resolve attribute chains."""
+
+    module_name: str
+    import_kind: ImportKind
+    resolution_kind: ImportKind
 
 
 @dataclass(frozen=True)
@@ -56,12 +77,11 @@ class _IgnoreDirective:
     line_number: int
     modules: tuple[str, ...] = ()
 
-    def matches(self, import_: _LocatedImport) -> bool:
+    def matches(self, module_name: str) -> bool:
         if not self.modules:
             return True
         return any(
-            import_.module_name == module or import_.module_name.startswith(f"{module}.")
-            for module in self.modules
+            module_name == module or module_name.startswith(f"{module}.") for module in self.modules
         )
 
 
@@ -73,6 +93,21 @@ class _ExtractionSession:
     ignore_type_checking_imports: bool
     edges_by_file: dict[str, list[Edge]] = field(default_factory=dict)
     selected_files: dict[tuple[Filter, ...], list[str]] = field(default_factory=dict)
+    module_index: dict[str, str] | None = None
+    """Dotted module name -> project file, built on first use."""
+    directory_entries: dict[str, frozenset[str]] = field(default_factory=dict)
+    """Directory -> the names in it, listed on first use to resolve imports."""
+
+    def entries(self, directory: str) -> frozenset[str]:
+        """Return the names in a directory, exactly as the file system stores them."""
+        entries = self.directory_entries.get(directory)
+        if entries is None:
+            try:
+                entries = frozenset(os.listdir(directory))
+            except OSError:
+                entries = frozenset()
+            self.directory_entries[directory] = entries
+        return entries
 
 
 _extraction_sessions: dict[GraphCacheKey, _ExtractionSession] = {}
@@ -299,6 +334,8 @@ def _extract_file_edges(session: _ExtractionSession, file_path: str) -> list[Edg
         )
     ]
 
+    statement_targets: set[str] = set()
+    references: list[_LocatedImport] = []
     for located_import in _extract_located_imports(file_path):
         if (
             session.ignore_type_checking_imports
@@ -311,24 +348,95 @@ def _extract_file_edges(session: _ExtractionSession, file_path: str) -> list[Edg
                 located_import.module_name,
             )
             continue
-        for resolved, is_external in _resolve_import_targets(
-            located_import, file_path, session.project_path
-        ):
+        if located_import.is_reference:
+            references.append(located_import)
+            continue
+        for resolved, is_external in _resolve_import_targets(located_import, file_path, session):
             if resolved and resolved != source_label:
                 if not is_external and resolved not in session.normalized_py_file_set:
                     debug("Skipped excluded dependency: %s -> %s", file_path, resolved)
                     continue
-                edges.append(
-                    Edge(
-                        source=source_label,
-                        target=resolved,
-                        external=is_external,
-                        import_kinds=_edge_import_kinds(located_import),
-                    )
-                )
+                statement_targets.add(resolved)
+                edges.append(_located_edge(source_label, resolved, is_external, located_import))
+
+    # An attribute chain such as `app.db.query()` after `import app` uses a module
+    # that no import statement in this file names. Record it at the chain itself.
+    for reference in references:
+        resolved_reference = _resolve_reference(session, file_path, reference.module_name)
+        if (
+            resolved_reference is None
+            or resolved_reference == source_label
+            or resolved_reference in statement_targets
+        ):
+            continue
+        edges.append(_located_edge(source_label, resolved_reference, False, reference))
 
     session.edges_by_file[file_path] = edges
     return edges
+
+
+def _located_edge(
+    source: str,
+    target: str,
+    external: bool,
+    located_import: _LocatedImport,
+) -> Edge:
+    return Edge(
+        source=source,
+        target=target,
+        external=external,
+        import_kinds=_edge_import_kinds(located_import),
+        locations=(
+            ImportLocation(
+                line=located_import.line_number,
+                column=located_import.column,
+                specifier=located_import.specifier,
+            ),
+        ),
+    )
+
+
+def _resolve_reference(
+    session: _ExtractionSession,
+    source_file: str,
+    module_name: str,
+) -> str | None:
+    """Resolve an attribute chain to the project module with the longest matching prefix."""
+    dots = len(module_name) - len(module_name.lstrip("."))
+    parts = module_name[dots:].split(".")
+    index = _module_index(session)
+    for end in range(len(parts), 0, -1):
+        candidate = ".".join(parts[:end])
+        if not dots:
+            if candidate in index:
+                return index[candidate]
+            continue
+        resolved, is_external = _resolve_relative_import(
+            "." * dots + candidate, source_file, session
+        )
+        if not is_external and resolved in session.normalized_py_file_set:
+            return resolved
+    return None
+
+
+def _module_index(session: _ExtractionSession) -> dict[str, str]:
+    """Map dotted module names to project files, with the same roots as absolute imports."""
+    if session.module_index is None:
+        index: dict[str, str] = {}
+        roots = [session.project_path]
+        parent = os.path.dirname(session.project_path)
+        if parent and parent != session.project_path:
+            roots.append(parent)
+        for root in roots:
+            for path in session.py_files:
+                module_name = _normalize(os.path.relpath(path, root))[: -len(".py")]
+                module_name = module_name.replace("/", ".")
+                if module_name == "__init__" or module_name.endswith(".__init__"):
+                    module_name = module_name[: -len("__init__")].rstrip(".")
+                if module_name:
+                    index.setdefault(module_name, _normalize(path))
+        session.module_index = index
+    return session.module_index
 
 
 def _normalize(path: str) -> str:
@@ -344,14 +452,15 @@ def _find_python_files(root: str, exclude: list[str]) -> list[str]:
     # checking user patterns against files, including .archignore entries.
     file_excludes = [pattern for pattern in exclude if pattern not in _DEFAULT_EXCLUDE]
     for dirpath, dirnames, filenames in os.walk(root):
-        # Filter out excluded directories in-place
-        dirnames[:] = [
+        # Filter out excluded directories in-place. Sorting keeps the order of
+        # files, and so of violations, the same on every file system.
+        dirnames[:] = sorted(
             d
             for d in dirnames
             if not _should_exclude_path(os.path.join(dirpath, d), root, exclude, is_dir=True)
-        ]
+        )
 
-        for filename in filenames:
+        for filename in sorted(filenames):
             full_path = os.path.join(dirpath, filename)
             if filename.endswith(".py") and not (
                 file_excludes and _should_exclude_path(full_path, root, file_excludes, is_dir=False)
@@ -413,13 +522,20 @@ def _extract_imports(file_path: str) -> list[tuple[str, ImportKind]]:
     return [
         (import_.module_name, import_.import_kind)
         for import_ in _extract_located_imports(file_path)
+        if not import_.is_reference
     ]
 
 
 def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
-    """Parse a Python file and extract imports with line numbers."""
+    """Parse a Python file and extract imports with their positions.
+
+    Besides import statements and literal dynamic imports, the result contains
+    attribute chains through imported names (``is_reference``), for example
+    ``app.db.query()`` after ``import app``.
+    """
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        # utf-8-sig drops a byte order mark, which Python ignores but ast.parse rejects.
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
             source = f.read()
     except (OSError, IOError):
         return []
@@ -430,10 +546,16 @@ def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
         return []
 
     imports: list[_LocatedImport] = []
+    lines = _SourceLines(source)
     ignore_directives = _find_ignore_directives(source)
     nodes = list(ast.walk(tree))
     type_checking_ranges = _find_type_checking_ranges(nodes)
     conditional_import_ranges = _find_conditional_import_ranges(nodes)
+    qualified_names = _qualified_import_names(nodes)
+    is_package_init = os.path.basename(file_path) == "__init__.py"
+    bindings: dict[str, _ImportBinding | None] = {}
+    rebound_names: set[str] = set()
+    attribute_values: set[int] = set()
 
     for node in nodes:
         if isinstance(node, ast.Import):
@@ -444,8 +566,13 @@ def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
                 type_checking_ranges,
                 conditional_import_ranges,
             )
+            position = lines.position(node)
             for alias in node.names:
-                imports.append(_LocatedImport(alias.name, kind, node.lineno, syntax_kind))
+                imports.append(_locate(position, alias.name, kind, syntax_kind))
+                bound_name = alias.asname or alias.name.split(".")[0]
+                bound_module = alias.name if alias.asname else bound_name
+                if not _is_ignored(bound_module, node.lineno, ignore_directives):
+                    _bind(bindings, bound_name, _ImportBinding(bound_module, kind, syntax_kind))
 
         elif isinstance(node, ast.ImportFrom):
             syntax_kind = (
@@ -461,30 +588,271 @@ def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
             )
             fallback_module_name = "." * node.level if node.level and node.module is None else None
             aliases = _module_aliases(node) if node.module else ()
+            position = lines.position(node)
             for module_name in _import_from_module_names(node):
                 imports.append(
-                    _LocatedImport(
-                        module_name=module_name,
-                        import_kind=kind,
-                        line_number=node.lineno,
-                        resolution_kind=syntax_kind,
+                    _locate(
+                        position,
+                        module_name,
+                        kind,
+                        syntax_kind,
                         fallback_module_name=fallback_module_name,
                         aliases=aliases,
                     )
                 )
+            base_module = "." * (node.level or 0) + (node.module or "")
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                bound_module = _join_import_alias(base_module, alias.name)
+                if not _is_ignored(bound_module, node.lineno, ignore_directives):
+                    _bind(
+                        bindings,
+                        alias.asname or alias.name,
+                        _ImportBinding(bound_module, kind, syntax_kind),
+                    )
 
-        elif isinstance(node, ast.Call):
-            syntax_kind = ImportKind.DYNAMIC_IMPORT
-            kind = _classify_import(
-                node,
-                syntax_kind,
-                type_checking_ranges,
-                conditional_import_ranges,
+        elif isinstance(node, (ast.Call, ast.Subscript)):
+            dynamic_import = _dynamic_import(node, qualified_names, is_package_init)
+            if dynamic_import is not None:
+                syntax_kind = ImportKind.DYNAMIC_IMPORT
+                kind = _classify_import(
+                    node,
+                    syntax_kind,
+                    type_checking_ranges,
+                    conditional_import_ranges,
+                )
+                module_name, fromlist, is_optional = dynamic_import
+                if is_optional and kind == syntax_kind:
+                    kind = ImportKind.CONDITIONAL_IMPORT
+                imports.append(
+                    _locate(lines.position(node), module_name, kind, syntax_kind, aliases=fromlist)
+                )
+
+        if isinstance(node, ast.Attribute):
+            attribute_values.add(id(node.value))
+        rebound_names.update(_names_bound_without_import(node))
+
+    for node in nodes:
+        # Only maximal chains: `app.db.query` is one reference, not three.
+        if not isinstance(node, ast.Attribute) or id(node) in attribute_values:
+            continue
+        chain = _attribute_chain(node)
+        if chain is None or chain[0] in rebound_names:
+            continue
+        chain_binding = bindings.get(chain[0])
+        if chain_binding is None:
+            continue
+        kind = (
+            ImportKind.TYPE_IMPORT
+            if _in_type_checking(node, type_checking_ranges)
+            else chain_binding.import_kind
+        )
+        module_name = _join_import_alias(chain_binding.module_name, ".".join(chain[1:]))
+        imports.append(
+            _locate(
+                lines.position(node),
+                module_name,
+                kind,
+                chain_binding.resolution_kind,
+                is_reference=True,
             )
-            for module_name in _extract_dynamic_import_names(node):
-                imports.append(_LocatedImport(module_name, kind, node.lineno, syntax_kind))
+        )
 
-    return [import_ for import_ in imports if not _is_ignored_import(import_, ignore_directives)]
+    return [
+        import_
+        for import_ in imports
+        if not _is_ignored(import_.module_name, import_.line_number, ignore_directives)
+    ]
+
+
+@dataclass(frozen=True)
+class _Position:
+    line: int
+    column: int
+    specifier: str
+
+
+def _locate(
+    position: _Position,
+    module_name: str,
+    kind: ImportKind,
+    syntax_kind: ImportKind,
+    *,
+    fallback_module_name: str | None = None,
+    aliases: tuple[str, ...] = (),
+    is_reference: bool = False,
+) -> _LocatedImport:
+    return _LocatedImport(
+        module_name=module_name,
+        import_kind=kind,
+        line_number=position.line,
+        column=position.column,
+        specifier=position.specifier,
+        resolution_kind=syntax_kind,
+        fallback_module_name=fallback_module_name,
+        aliases=aliases,
+        is_reference=is_reference,
+    )
+
+
+class _SourceLines:
+    """The lines of a source file, to locate nodes and quote them as written.
+
+    Each line is encoded and indexed at most once, so locating many nodes on one
+    line, or one statement with many names, takes linear time.
+    """
+
+    def __init__(self, source: str) -> None:
+        self._lines = re.split(r"\r\n|\r|\n", source)
+        self._encoded: dict[int, bytes] = {}
+        self._char_indexes: dict[int, list[int] | None] = {}
+
+    def position(self, node: ast.expr | ast.stmt) -> _Position:
+        return _Position(node.lineno, self._column(node.lineno, node.col_offset), self._text(node))
+
+    def _line(self, lineno: int) -> str:
+        return self._lines[lineno - 1] if 0 < lineno <= len(self._lines) else ""
+
+    def _bytes(self, lineno: int) -> bytes:
+        encoded = self._encoded.get(lineno)
+        if encoded is None:
+            encoded = self._encoded[lineno] = self._line(lineno).encode("utf-8")
+        return encoded
+
+    def _column(self, lineno: int, col_offset: int) -> int:
+        """Return the 1-based character column of a node (``col_offset`` counts UTF-8 bytes)."""
+        if lineno not in self._char_indexes:
+            line = self._line(lineno)
+            # Character index of every byte; None when they are the same (ASCII).
+            self._char_indexes[lineno] = (
+                None
+                if line.isascii()
+                else [
+                    index
+                    for index, char in enumerate(line)
+                    for _ in range(len(char.encode("utf-8", errors="replace")))
+                ]
+                + [len(line)]
+            )
+        indexes = self._char_indexes[lineno]
+        if indexes is None:
+            return col_offset + 1
+        return indexes[min(col_offset, len(indexes) - 1)] + 1
+
+    def _text(self, node: ast.expr | ast.stmt) -> str:
+        """Return the source text of a node on one line, without comments."""
+        end_lineno = node.end_lineno if node.end_lineno is not None else node.lineno
+        first = self._bytes(node.lineno)
+        if end_lineno == node.lineno:
+            return first[node.col_offset : node.end_col_offset].decode("utf-8", errors="replace")
+        rows = [
+            first[node.col_offset :].decode("utf-8", errors="replace"),
+            *(self._line(lineno) for lineno in range(node.lineno + 1, end_lineno)),
+            self._bytes(end_lineno)[: node.end_col_offset].decode("utf-8", errors="replace"),
+        ]
+        return _one_line(rows)
+
+
+_LAYOUT_TOKENS = frozenset(
+    {
+        tokenize.COMMENT,
+        tokenize.NL,
+        tokenize.NEWLINE,
+        tokenize.INDENT,
+        tokenize.DEDENT,
+        tokenize.ENDMARKER,
+    }
+)
+_NO_SPACE_AFTER = frozenset({"(", "[", "{", "."})
+_NO_SPACE_BEFORE = frozenset({")", "]", "}", ".", ","})
+
+
+def _one_line(rows: list[str]) -> str:
+    """Join the lines of a multi-line node into one line, without comments.
+
+    What a line contains is kept as written, quotes and commas included. A line
+    break, with the indentation, backslash and comment around it, becomes one
+    space, or nothing after an opening bracket or a dot and before a closing
+    bracket, a dot or a comma.
+    """
+    # The brackets make one logical line of it, so indentation is never a token.
+    wrapped = ["(", *rows, ")"]
+    try:
+        tokens = [
+            token
+            for token in tokenize.generate_tokens(io.StringIO("\n".join(wrapped) + "\n").readline)
+            if token.type not in _LAYOUT_TOKENS
+        ][1:-1]
+    except (SyntaxError, tokenize.TokenError):
+        return " ".join(" ".join(rows).split())
+    pieces: list[str] = []
+    previous: tokenize.TokenInfo | None = None
+    for token in tokens:
+        if previous is not None:
+            if token.start[0] == previous.end[0]:
+                pieces.append(wrapped[token.start[0] - 1][previous.end[1] : token.start[1]])
+            elif previous.string not in _NO_SPACE_AFTER and token.string not in _NO_SPACE_BEFORE:
+                pieces.append(" ")
+        (start_row, start_col), (end_row, end_col) = token.start, token.end
+        if start_row == end_row:
+            pieces.append(wrapped[start_row - 1][start_col:end_col])
+        else:
+            pieces.append(
+                "\n".join(
+                    [
+                        wrapped[start_row - 1][start_col:],
+                        *wrapped[start_row : end_row - 1],
+                        wrapped[end_row - 1][:end_col],
+                    ]
+                )
+            )
+        previous = token
+    return "".join(pieces)
+
+
+def _bind(
+    bindings: dict[str, _ImportBinding | None],
+    name: str,
+    binding: _ImportBinding,
+) -> None:
+    """Record an import binding; a name bound to different modules resolves to nothing."""
+    if name not in bindings:
+        bindings[name] = binding
+        return
+    existing = bindings[name]
+    if existing is None or existing.module_name != binding.module_name:
+        bindings[name] = None
+    elif existing.import_kind == ImportKind.TYPE_IMPORT:
+        # Prefer the binding that also exists at runtime.
+        bindings[name] = binding
+
+
+def _names_bound_without_import(node: ast.AST) -> tuple[str, ...]:
+    """Return names that a node binds other than by importing (assignments, parameters, ...)."""
+    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return (node.id,)
+    if isinstance(node, ast.arg):
+        return (node.arg,)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return (node.name,)
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+        return (node.name,)
+    if isinstance(node, ast.MatchMapping) and node.rest:
+        return (node.rest,)
+    return ()
+
+
+def _attribute_chain(node: ast.Attribute) -> list[str] | None:
+    """Return ``['app', 'db', 'query']`` for ``app.db.query``; None if not rooted in a name."""
+    attributes: list[str] = []
+    current: ast.expr = node
+    while isinstance(current, ast.Attribute):
+        attributes.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
+        return None
+    return [current.id, *reversed(attributes)]
 
 
 def _find_ignore_directives(source: str) -> dict[int, _IgnoreDirective]:
@@ -509,38 +877,140 @@ def _find_ignore_directives(source: str) -> dict[int, _IgnoreDirective]:
     return directives
 
 
-def _is_ignored_import(
-    import_: _LocatedImport,
+def _is_ignored(
+    module_name: str,
+    line_number: int,
     directives: dict[int, _IgnoreDirective],
 ) -> bool:
-    directive = directives.get(import_.line_number)
-    return directive is not None and directive.matches(import_)
+    directive = directives.get(line_number)
+    return directive is not None and directive.matches(module_name)
 
 
-def _extract_dynamic_import_names(node: ast.Call) -> list[str]:
-    """Extract literal module names from common dynamic import calls."""
-    if not node.args:
-        return []
+def _qualified_import_names(nodes: list[ast.AST]) -> dict[str, str]:
+    """Map names bound by absolute imports to what they import (`il` -> `importlib`)."""
+    names: dict[str, str] = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    names[alias.asname] = alias.name
+                else:
+                    top_level = alias.name.split(".")[0]
+                    names[top_level] = top_level
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return names
 
-    first_arg = node.args[0]
-    if not isinstance(first_arg, ast.Constant) or not isinstance(first_arg.value, str):
-        return []
 
-    if isinstance(node.func, ast.Name) and node.func.id in {
-        "__import__",
-        "import_module",
-    }:
-        return [first_arg.value]
+def _qualified_name(node: ast.expr, names: dict[str, str]) -> str | None:
+    """Return the dotted name of an expression such as `il.import_module`, through imports."""
+    attributes: list[str] = []
+    while isinstance(node, ast.Attribute):
+        attributes.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([names.get(node.id, node.id), *reversed(attributes)])
 
-    if (
-        isinstance(node.func, ast.Attribute)
-        and node.func.attr == "import_module"
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "importlib"
-    ):
-        return [first_arg.value]
 
-    return []
+def _dynamic_import(
+    node: ast.Call | ast.Subscript,
+    names: dict[str, str],
+    is_package_init: bool,
+) -> tuple[str, tuple[str, ...], bool] | None:
+    """Return (module name, fromlist, is optional) for a dynamic import with a literal name.
+
+    Recognises `importlib.import_module` (also aliased, with `name=` and a literal,
+    `__package__` or `__name__` package for relative names), `__import__` (also via
+    `builtins` or `importlib`, with `fromlist` and `level`), `runpy.run_module`,
+    `pkgutil.resolve_name` and `sys.modules[...]` / `sys.modules.get(...)`. Only
+    `sys.modules.get(...)` is optional: it returns None unless the module was imported.
+    """
+    if isinstance(node, ast.Subscript):
+        if isinstance(node.ctx, ast.Load) and _qualified_name(node.value, names) == "sys.modules":
+            module_name = _literal_str(node.slice)
+            return (module_name, (), False) if module_name else None
+        return None
+
+    function = _qualified_name(node.func, names)
+    if function in _IMPORT_MODULE_FUNCTIONS:
+        module_name = _literal_str(_call_argument(node, 0, "name"))
+        if not module_name:
+            return None
+        if not module_name.startswith("."):
+            return module_name, (), False
+        package_node = _call_argument(node, 1, "package")
+        package = _literal_str(package_node)
+        if package:
+            absolute_name = _absolute_from_package(module_name, package)
+            return (absolute_name, (), False) if absolute_name else None
+        if isinstance(package_node, ast.Name) and (
+            package_node.id == "__package__" or (package_node.id == "__name__" and is_package_init)
+        ):
+            # Relative to this file's package, resolved like `from . import ...`.
+            return module_name, (), False
+        return None
+
+    if function in _DUNDER_IMPORT_FUNCTIONS:
+        module_name = _literal_str(_call_argument(node, 0, "name"))
+        level_node = _call_argument(node, 4, "level")
+        level = 0
+        if level_node is not None:
+            if not isinstance(level_node, ast.Constant) or type(level_node.value) is not int:
+                return None
+            level = level_node.value
+        if module_name is None or (not module_name and not level) or module_name.startswith("."):
+            return None
+        fromlist = _literal_str_tuple(_call_argument(node, 3, "fromlist"))
+        return "." * level + module_name, fromlist, False
+
+    if function == "runpy.run_module":
+        module_name = _literal_str(_call_argument(node, 0, "mod_name"))
+    elif function == "pkgutil.resolve_name":
+        module_name = _literal_str(_call_argument(node, 0, "name"))
+        module_name = module_name.partition(":")[0] if module_name else None
+    elif function == "sys.modules.get":
+        module_name = _literal_str(_call_argument(node, 0, None))
+    else:
+        return None
+    if not module_name or module_name.startswith("."):
+        return None
+    return module_name, (), function == "sys.modules.get"
+
+
+def _call_argument(node: ast.Call, index: int, keyword: str | None) -> ast.expr | None:
+    """Return a call argument given by position or keyword."""
+    if len(node.args) > index:
+        argument = node.args[index]
+        return None if isinstance(argument, ast.Starred) else argument
+    for item in node.keywords:
+        if keyword is not None and item.arg == keyword:
+            return item.value
+    return None
+
+
+def _literal_str(node: ast.expr | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _literal_str_tuple(node: ast.expr | None) -> tuple[str, ...]:
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return ()
+    values = (_literal_str(element) for element in node.elts)
+    return tuple(value for value in values if value and value != "*")
+
+
+def _absolute_from_package(module_name: str, package: str) -> str | None:
+    """Resolve a relative name against a package, like `importlib.util.resolve_name`."""
+    level = len(module_name) - len(module_name.lstrip("."))
+    bits = package.rsplit(".", level - 1)
+    if len(bits) < level:
+        return None
+    name = module_name[level:]
+    return f"{bits[0]}.{name}" if name else bits[0]
 
 
 def _module_aliases(node: ast.ImportFrom) -> tuple[str, ...]:
@@ -669,63 +1139,57 @@ def _in_conditional_import(node: ast.AST, ranges: list[tuple[int, int]]) -> bool
 def _resolve_import(
     import_name: str,
     source_file: str,
-    project_root: str,
-    kind: ImportKind,
+    session: _ExtractionSession,
 ) -> tuple[str, bool]:
     """Resolve an import name to an absolute file path.
 
     Returns (resolved_path, is_external).
     The path is normalized with forward slashes.
     """
-    if kind in (
-        ImportKind.RELATIVE_IMPORT,
-        ImportKind.TYPE_IMPORT,
-    ) and import_name.startswith("."):
+    if import_name.startswith("."):
         # Relative import
-        return _resolve_relative_import(import_name, source_file, project_root)
+        return _resolve_relative_import(import_name, source_file, session)
 
     # Absolute import: try to resolve within the project
-    return _resolve_absolute_import(import_name, project_root)
+    return _resolve_absolute_import(import_name, session)
 
 
 def _resolve_import_targets(
     import_: _LocatedImport,
     source_file: str,
-    project_root: str,
+    session: _ExtractionSession,
 ) -> list[tuple[str, bool]]:
-    """Resolve an import, including namespace-package submodule aliases."""
-    resolution_kind = import_.resolution_kind or import_.import_kind
-    resolved, is_external = _resolve_import(
-        import_.module_name,
-        source_file,
-        project_root,
-        resolution_kind,
-    )
+    """Resolve an import, including submodules named by `from package import module`."""
+    resolved, is_external = _resolve_import(import_.module_name, source_file, session)
     if is_external and import_.fallback_module_name is not None:
         fallback, fallback_is_external = _resolve_import(
             import_.fallback_module_name,
             source_file,
-            project_root,
-            resolution_kind,
+            session,
         )
         if fallback and not fallback_is_external:
             resolved, is_external = fallback, False
-    if not is_external or not import_.aliases:
+    # Names imported from a project module (not a package) cannot be submodules.
+    if not import_.aliases or (not is_external and not resolved.endswith("/__init__.py")):
         return [(resolved, is_external)]
 
     alias_targets: list[tuple[str, bool]] = []
     found_internal_alias = False
     for alias in import_.aliases:
         alias_module = _join_import_alias(import_.module_name, alias)
-        alias_resolved, alias_is_external = _resolve_import(
-            alias_module,
-            source_file,
-            project_root,
-            resolution_kind,
-        )
+        alias_resolved, alias_is_external = _resolve_import(alias_module, source_file, session)
         alias_targets.append((alias_resolved, alias_is_external))
         found_internal_alias = found_internal_alias or not alias_is_external
 
+    if not is_external:
+        # Per imported name: a submodule or subpackage (`from app.db import models`)
+        # is a dependency on that module only, as with `import app.db.models`; any
+        # other name is defined in the package's __init__.py, which counts once.
+        targets = dict.fromkeys(
+            resolved if target_is_external else target
+            for target, target_is_external in alias_targets
+        )
+        return [(target, False) for target in targets]
     if found_internal_alias:
         return alias_targets
     return [(resolved, is_external)]
@@ -743,47 +1207,31 @@ def _join_import_alias(module_name: str, alias: str) -> str:
 def _resolve_relative_import(
     import_name: str,
     source_file: str,
-    project_root: str,
+    session: _ExtractionSession,
 ) -> tuple[str, bool]:
     """Resolve a relative import (starts with dots)."""
-    # Count dots
-    dots = 0
-    for ch in import_name:
-        if ch == ".":
-            dots += 1
-        else:
-            break
-
+    dots = len(import_name) - len(import_name.lstrip("."))
     module_part = import_name[dots:]
 
     # Navigate up from the source file's directory
-    source_dir = os.path.dirname(os.path.abspath(source_file))
+    package_dir = os.path.dirname(os.path.abspath(source_file))
     for _ in range(dots - 1):  # -1 because first dot = current package
-        source_dir = os.path.dirname(source_dir)
+        package_dir = os.path.dirname(package_dir)
 
-    if module_part:
-        parts = module_part.split(".")
-        candidate_base = os.path.join(source_dir, *parts)
-    else:
-        candidate_base = source_dir
-
-    # Try file.py first, then package/__init__.py
-    for candidate in [
-        candidate_base + ".py",
-        os.path.join(candidate_base, "__init__.py"),
-    ]:
-        if os.path.isfile(candidate):
-            return _normalize(os.path.abspath(candidate)), False
-
-    return _normalize(candidate_base + ".py"), True
+    parts = module_part.split(".") if module_part else []
+    resolved = _module_file(session, package_dir, parts)
+    if resolved is not None:
+        return resolved, False
+    return _normalize(os.path.join(package_dir, *parts) + ".py"), True
 
 
 def _resolve_absolute_import(
     import_name: str,
-    project_root: str,
+    session: _ExtractionSession,
 ) -> tuple[str, bool]:
     """Resolve an absolute import within the project."""
     parts = import_name.split(".")
+    project_root = session.project_path
 
     # Try resolving from the project root and also from parent directory
     # (the parent handles the case where project_root is itself a package
@@ -795,21 +1243,9 @@ def _resolve_absolute_import(
 
     for root in search_roots:
         for i in range(len(parts), 0, -1):
-            path_parts = parts[:i]
-            candidate_base = os.path.join(root, *path_parts)
-
-            # Try as a module file
-            candidate_file = candidate_base + ".py"
-            if os.path.isfile(candidate_file):
-                resolved = _normalize(os.path.abspath(candidate_file))
+            resolved = _module_file(session, root, parts[:i])
+            if resolved is not None:
                 # Only count as internal if it's inside the project root
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
-
-            # Try as a package
-            candidate_init = os.path.join(candidate_base, "__init__.py")
-            if os.path.isfile(candidate_init):
-                resolved = _normalize(os.path.abspath(candidate_init))
                 is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
                 return resolved, not is_internal
 
@@ -817,22 +1253,51 @@ def _resolve_absolute_import(
     return import_name, True
 
 
+def _module_file(session: _ExtractionSession, directory: str, parts: list[str]) -> str | None:
+    """Return the file that imports module `parts` from `directory`, or None.
+
+    That is `<parts>.py`, else `<parts>/__init__.py`. Every name must match
+    exactly, as for Python's import system: on macOS and Windows,
+    `os.path.isfile("app/models/User.py")` is also true for `app/models/user.py`,
+    which `from app.models import User` does not import.
+    """
+    for name in parts[:-1]:
+        if name not in session.entries(directory):
+            return None
+        directory = os.path.join(directory, name)
+    if parts:
+        module = os.path.join(directory, f"{parts[-1]}.py")
+        if f"{parts[-1]}.py" in session.entries(directory) and os.path.isfile(module):
+            return _normalize(os.path.abspath(module))
+        if parts[-1] not in session.entries(directory):
+            return None
+        directory = os.path.join(directory, parts[-1])
+    init = os.path.join(directory, "__init__.py")
+    if "__init__.py" in session.entries(directory) and os.path.isfile(init):
+        return _normalize(os.path.abspath(init))
+    return None
+
+
 def _merge_edges(edges: list[Edge]) -> list[Edge]:
-    """Merge edges with same source and target, combining import kinds."""
-    edge_map: dict[tuple[str, str], Edge] = {}
-
+    """Merge edges with same source and target, combining import kinds and locations."""
+    groups: dict[tuple[str, str], list[Edge]] = {}
     for edge in edges:
-        key = (edge.source, edge.target)
-        if key in edge_map:
-            existing = edge_map[key]
-            combined_kinds = set(existing.import_kinds) | set(edge.import_kinds)
-            edge_map[key] = Edge(
-                source=edge.source,
-                target=edge.target,
-                external=edge.external,
-                import_kinds=tuple(sorted(combined_kinds, key=lambda k: k.value)),
-            )
-        else:
-            edge_map[key] = edge
+        groups.setdefault((edge.source, edge.target), []).append(edge)
 
-    return list(edge_map.values())
+    merged: list[Edge] = []
+    for group in groups.values():
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+        kinds = {kind for edge in group for kind in edge.import_kinds}
+        locations = {location for edge in group for location in edge.locations}
+        merged.append(
+            Edge(
+                source=group[-1].source,
+                target=group[-1].target,
+                external=group[-1].external,
+                import_kinds=tuple(sorted(kinds, key=lambda k: k.value)),
+                locations=tuple(sorted(locations, key=lambda loc: (loc.line, loc.column))),
+            )
+        )
+    return merged

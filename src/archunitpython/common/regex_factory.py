@@ -49,6 +49,7 @@ class RegexFactory:
             regexp=_pattern_to_regex(name),
             options=PatternMatchingOptions(target="filename"),
             search_regexp=_optimized_search_regex(name),
+            source=name,
         )
 
     @staticmethod
@@ -58,6 +59,7 @@ class RegexFactory:
             regexp=_pattern_to_regex(name),
             options=PatternMatchingOptions(target="classname"),
             search_regexp=_optimized_search_regex(name),
+            source=name,
         )
 
     @staticmethod
@@ -67,6 +69,7 @@ class RegexFactory:
             regexp=_pattern_to_regex(folder),
             options=PatternMatchingOptions(target="path-no-filename"),
             search_regexp=_optimized_search_regex(folder),
+            source=folder,
         )
 
     @staticmethod
@@ -76,6 +79,7 @@ class RegexFactory:
             regexp=_pattern_to_regex(path),
             options=PatternMatchingOptions(target="path"),
             search_regexp=_optimized_search_regex(path),
+            source=path,
         )
 
     @staticmethod
