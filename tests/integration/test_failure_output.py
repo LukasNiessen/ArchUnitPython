@@ -1,4 +1,8 @@
-"""Plain-text goldens of complete failure messages, one per rule family."""
+"""Plain-text goldens of complete failure messages, one per rule family.
+
+The goldens use the default analysis; those that need the extended dependencies
+(``CheckOptions(extended_dependencies=True)``) say so.
+"""
 
 import fnmatch
 import re
@@ -34,16 +38,18 @@ EMPTY_TEST_GUIDANCE = (
     "turn this check off with CheckOptions(allow_empty_tests=True)."
 )
 
+EXTENDED = CheckOptions(extended_dependencies=True)
+
 PROJECT = {
     "app/__init__.py": "",
     "app/db/__init__.py": "",
-    "app/db/db.py": "import requests\n\n\ndef query():\n    from app.ui import orders\n\n"
-    "    return orders\n",
+    "app/db/db.py": "import requests\n\n\ndef query():\n    from app.ui.orders import OrderView\n\n"
+    "    return OrderView\n",
     "app/services/__init__.py": "",
     "app/services/service.py": "import app\n\n\ndef run():\n    return app.ui.orders.OrderView()\n",
     "app/ui/__init__.py": "",
     "app/ui/admin.py": 'import importlib\n\nusers = importlib.import_module("app.db.db")\n',
-    "app/ui/orders.py": "from app.db import db\n\n\nclass OrderView:\n    def a(self):\n"
+    "app/ui/orders.py": "from app.db.db import query\n\n\nclass OrderView:\n    def a(self):\n"
     "        return 1\n\n    def b(self):\n        return 2\n",
     "diagram.puml": "@startuml\ncomponent [ui]\ncomponent [db]\ncomponent [services]\n"
     "[ui] --> [services]\n@enduml\n",
@@ -71,9 +77,9 @@ def _without_group_numbers(text: str) -> str:
     return _GROUP_NUMBER.sub(r"(?P\1g", text)
 
 
-def failure(rule) -> str:
+def failure(rule, options=None) -> str:
     with pytest.raises(AssertionError) as raised:
-        assert_passes(rule, color=False)
+        assert_passes(rule, options, color=False)
     return _without_group_numbers(str(raised.value))
 
 
@@ -95,16 +101,34 @@ def test_file_dependency_golden():
     assert failure(rule) == (
         "Found 2 architecture violation(s):\n"
         "\n"
-        "Rule:     files in folder '**/ui' should not depend on files in folder '**/db'\n"
-        "Because:  the UI reaches the database only through services\n"
+        "Rule: files in folder '**/ui' should not depend on files in folder '**/db'\n"
+        "Because: the UI reaches the database only through services\n"
         f"Compiled: '**/ui' = /{glob('**/ui')}/\n"
         f"          '**/db' = /{glob('**/db')}/\n"
         "\n"
-        '  1. app/ui/admin.py:3:9 -> app/db/db.py   importlib.import_module("app.db.db")\n'
-        "  2. app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
+        "  1. File dependency violation\n"
+        '     app/ui/admin.py:3:9 -> app/db/db.py   importlib.import_module("app.db.db")\n'
+        "  2. File dependency violation\n"
+        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db.db import query\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
+
+
+def test_from_package_import_module_points_at_the_package_by_default():
+    Path("app/ui/orders.py").write_text("from app.db import db\n", encoding="utf-8")
+    rule = (
+        project_files(".").in_path("**/orders.py").should_not().depend_on_files().in_folder("**/db")
+    )
+
+    assert (
+        "  1. File dependency violation\n"
+        "     app/ui/orders.py:1:1 -> app/db/__init__.py   from app.db import db\n"
+    ) in failure(rule)
+    assert (
+        "  1. File dependency violation\n"
+        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
+    ) in failure(rule, EXTENDED)
 
 
 def test_cycle_golden():
@@ -113,10 +137,11 @@ def test_cycle_golden():
     assert failure(rule) == (
         "Found 1 architecture violation(s):\n"
         "\n"
-        "Rule:     files should have no cycles\n"
+        "Rule: files should have no cycles\n"
         "\n"
-        "  1. app/db/db.py:5:5 -> app/ui/orders.py   from app.ui import orders\n"
-        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
+        "  1. Circular dependency detected\n"
+        "     app/db/db.py:5:5 -> app/ui/orders.py   from app.ui.orders import OrderView\n"
+        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db.db import query\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
@@ -140,13 +165,16 @@ def test_cycle_golden_lists_the_shortest_cycle_through_each_file():
     assert failure(rule) == (
         "Found 3 architecture violation(s):\n"
         "\n"
-        "Rule:     files should have no cycles\n"
+        "Rule: files should have no cycles\n"
         "\n"
-        "  1. shop/__init__.py:1:1 -> shop/cart.py   from shop.cart import Cart\n"
+        "  1. Circular dependency detected\n"
+        "     shop/__init__.py:1:1 -> shop/cart.py   from shop.cart import Cart\n"
         "     shop/cart.py:1:1 -> shop/__init__.py   from shop import TAX_RATE\n"
-        "  2. shop/__init__.py:2:1 -> shop/orders.py   from shop.orders import Order\n"
+        "  2. Circular dependency detected\n"
+        "     shop/__init__.py:2:1 -> shop/orders.py   from shop.orders import Order\n"
         "     shop/orders.py:1:1 -> shop/__init__.py   from shop import TAX_RATE, cart\n"
-        "  3. shop/__init__.py:3:1 -> shop/payments.py   from shop.payments import Payment\n"
+        "  3. Circular dependency detected\n"
+        "     shop/__init__.py:3:1 -> shop/payments.py   from shop.payments import Payment\n"
         "     shop/payments.py:1:1 -> shop/orders.py   from shop.orders import Order\n"
         "     shop/orders.py:1:1 -> shop/__init__.py   from shop import TAX_RATE, cart\n"
         "\n"
@@ -155,6 +183,7 @@ def test_cycle_golden_lists_the_shortest_cycle_through_each_file():
 
 
 def test_one_import_of_a_module_and_a_package_attribute_is_one_line():
+    # Extended: such an import reaches the module and the package's __init__.py.
     Path("app/db/__init__.py").write_text("SETTING = 1\n", encoding="utf-8")
     Path("app/ui/mixed.py").write_text("from app.db import db, SETTING\n", encoding="utf-8")
 
@@ -168,7 +197,7 @@ def test_one_import_of_a_module_and_a_package_attribute_is_one_line():
     assert (
         "     app/ui/mixed.py:1:1 -> app/db/db.py, app/db/__init__.py   "
         "from app.db import db, SETTING\n"
-    ) in failure(rule)
+    ) in failure(rule, EXTENDED)
 
 
 def test_external_module_golden():
@@ -183,11 +212,12 @@ def test_external_module_golden():
     assert failure(rule) == (
         "Found 1 architecture violation(s):\n"
         "\n"
-        "Rule:     files in folder '**/db' should not depend on external modules matching "
+        "Rule: files in folder '**/db' should not depend on external modules matching "
         "'requests'\n"
         f"Compiled: '**/db' = /{glob('**/db')}/\n"
         "\n"
-        "  1. app/db/db.py:1:1 -> requests   import requests\n"
+        "  1. External module dependency violation\n"
+        "     app/db/db.py:1:1 -> requests   import requests\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
@@ -199,13 +229,16 @@ def test_naming_golden():
     assert failure(rule) == (
         "Found 3 architecture violation(s):\n"
         "\n"
-        "Rule:     files in folder '**/ui' should have name '*_view.py'\n"
+        "Rule: files in folder '**/ui' should have name '*_view.py'\n"
         f"Compiled: '**/ui' = /{glob('**/ui')}/\n"
         f"          '*_view.py' = /{glob('*_view.py')}/\n"
         "\n"
-        "  1. app/ui/__init__.py\n"
-        "  2. app/ui/admin.py\n"
-        "  3. app/ui/orders.py\n"
+        "  1. File pattern violation\n"
+        "     app/ui/__init__.py\n"
+        "  2. File pattern violation\n"
+        "     app/ui/admin.py\n"
+        "  3. File pattern violation\n"
+        "     app/ui/orders.py\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
@@ -222,10 +255,11 @@ def test_custom_condition_golden():
     assert failure(rule) == (
         "Found 1 architecture violation(s):\n"
         "\n"
-        "Rule:     files in path '**/orders.py' should adhere to 'files stay short'\n"
+        "Rule: files in path '**/orders.py' should adhere to 'files stay short'\n"
         f"Compiled: '**/orders.py' = /{glob('**/orders.py')}/\n"
         "\n"
-        "  1. app/ui/orders.py\n"
+        "  1. files stay short\n"
+        "     app/ui/orders.py\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
@@ -245,22 +279,20 @@ def test_layers_golden():
         .because("the UI goes through services")
     )
 
-    # 'legacy' has no files yet: keeping the UI away from it still protects, so
-    # only layers a rule checks the dependencies of are guarded against being empty.
     assert failure(rule) == (
         "Found 2 architecture violation(s):\n"
         "\n"
-        "Rule:     layer 'ui' (in folder '**/ui') may not depend on layer 'db' "
+        "Rule: layer 'ui' (in folder '**/ui') may not depend on layer 'db' "
         "(in folder '**/db') or layer 'legacy' (in folder '**/legacy')\n"
-        "Because:  the UI goes through services\n"
+        "Because: the UI goes through services\n"
         f"Compiled: '**/ui' = /{glob('**/ui')}/\n"
         f"          '**/db' = /{glob('**/db')}/\n"
         f"          '**/legacy' = /{glob('**/legacy')}/\n"
         "\n"
-        "  1. ui -> db\n"
+        "  1. Layer dependency violation: ui -> db\n"
         '     app/ui/admin.py:3:9 -> app/db/db.py   importlib.import_module("app.db.db")\n'
-        "  2. ui -> db\n"
-        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
+        "  2. Layer dependency violation: ui -> db\n"
+        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db.db import query\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
@@ -275,18 +307,43 @@ def test_slices_golden():
     )
 
     assert failure(rule) == (
-        "Found 3 architecture violation(s):\n"
+        "Found 2 architecture violation(s):\n"
         "\n"
-        "Rule:     slices defined by 'app/(**)/' should adhere to diagram 'diagram.puml'\n"
+        "Rule: slices defined by 'app/(**)/' should adhere to diagram 'diagram.puml'\n"
         "Compiled: 'app/(**)/' = /app/([^/]+)//\n"
         "\n"
-        "  1. db -> ui\n"
-        "     app/db/db.py:5:5 -> app/ui/orders.py   from app.ui import orders\n"
-        "  2. services -> ui\n"
-        "     app/services/service.py:5:12 -> app/ui/orders.py   app.ui.orders.OrderView\n"
-        "  3. ui -> db\n"
+        "  1. Slice dependency violation: db -> ui\n"
+        "     app/db/db.py:5:5 -> app/ui/orders.py   from app.ui.orders import OrderView\n"
+        "  2. Slice dependency violation: ui -> db\n"
         '     app/ui/admin.py:3:9 -> app/db/db.py   importlib.import_module("app.db.db")\n'
-        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
+        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db.db import query\n"
+        "\n"
+        f"{CLOSING_NOTE}"
+    )
+
+
+def test_slices_golden_with_extended_dependencies():
+    # The attribute chain in service.py is a dependency only with the option.
+    rule = (
+        project_slices(".")
+        .defined_by("app/(**)/")
+        .should()
+        .adhere_to_diagram_in_file("diagram.puml")
+    )
+
+    assert failure(rule, EXTENDED) == (
+        "Found 3 architecture violation(s):\n"
+        "\n"
+        "Rule: slices defined by 'app/(**)/' should adhere to diagram 'diagram.puml'\n"
+        "Compiled: 'app/(**)/' = /app/([^/]+)//\n"
+        "\n"
+        "  1. Slice dependency violation: db -> ui\n"
+        "     app/db/db.py:5:5 -> app/ui/orders.py   from app.ui.orders import OrderView\n"
+        "  2. Slice dependency violation: services -> ui\n"
+        "     app/services/service.py:5:12 -> app/ui/orders.py   app.ui.orders.OrderView\n"
+        "  3. Slice dependency violation: ui -> db\n"
+        '     app/ui/admin.py:3:9 -> app/db/db.py   importlib.import_module("app.db.db")\n'
+        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db.db import query\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
@@ -298,11 +355,11 @@ def test_negative_slice_rule_sentence():
     assert failure(rule).startswith(
         "Found 1 architecture violation(s):\n"
         "\n"
-        "Rule:     slices defined by 'app/(**)/' should not contain a dependency "
+        "Rule: slices defined by 'app/(**)/' should not contain a dependency "
         "from 'ui' to 'db'\n"
         "Compiled: 'app/(**)/' = /app/([^/]+)//\n"
         "\n"
-        "  1. ui -> db\n"
+        "  1. Slice dependency violation: ui -> db\n"
     )
 
 
@@ -312,10 +369,11 @@ def test_class_metric_golden():
     assert failure(rule) == (
         "Found 1 architecture violation(s):\n"
         "\n"
-        "Rule:     classes in folder '**/ui' should have MethodCount below 2\n"
+        "Rule: classes in folder '**/ui' should have MethodCount below 2\n"
         f"Compiled: '**/ui' = /{glob('**/ui')}/\n"
         "\n"
-        "  1. app/ui/orders.py   class 'OrderView', MethodCount = 2\n"
+        "  1. Metric 'MethodCount' violation\n"
+        "     app/ui/orders.py   class 'OrderView', MethodCount = 2\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
@@ -327,15 +385,50 @@ def test_file_metric_golden():
     assert failure(rule) == (
         "Found 1 architecture violation(s):\n"
         "\n"
-        "Rule:     files with name 'orders.py' should have LinesOfCode at most 5\n"
+        "Rule: files with name 'orders.py' should have LinesOfCode at most 5\n"
         "\n"
-        "  1. app/ui/orders.py   LinesOfCode = 6\n"
+        "  1. File metric 'LinesOfCode' violation\n"
+        "     app/ui/orders.py   LinesOfCode = 6\n"
         "\n"
         f"{CLOSING_NOTE}"
     )
 
 
 def test_empty_test_golden_has_no_closing_note():
+    rule = project_files(".").in_folder("**/uii/**").should().have_name("*_view.py")
+
+    assert failure(rule) == (
+        "Found 1 architecture violation(s):\n"
+        "\n"
+        "Rule: files in folder '**/uii/**' should have name '*_view.py'\n"
+        f"Compiled: '**/uii/**' = /{glob('**/uii/**')}/\n"
+        f"          '*_view.py' = /{glob('*_view.py')}/\n"
+        "\n"
+        "  1. Empty test: no file matches '**/uii/**' (the files this rule checks), "
+        "so it checks nothing.\n"
+        f"{EMPTY_TEST_GUIDANCE}"
+    )
+
+
+def test_empty_cycle_test_golden_says_the_files_do_not_depend_on_each_other():
+    rule = project_files(".").in_folder("**/services").should().have_no_cycles()
+
+    assert failure(rule) == (
+        "Found 1 architecture violation(s):\n"
+        "\n"
+        "Rule: files in folder '**/services' should have no cycles\n"
+        f"Compiled: '**/services' = /{glob('**/services')}/\n"
+        "\n"
+        "  1. Empty test: none of the files matching '**/services' depends on another of "
+        "them, so this rule checks nothing.\n"
+        "     This check is deliberate: a rule with nothing to check always passes and "
+        "protects nothing.\n"
+        "     If that is expected, or you have another clear reason, you can turn this check "
+        "off with CheckOptions(allow_empty_tests=True)."
+    )
+
+
+def test_rules_without_an_empty_test_pass_on_an_empty_selection_as_before():
     rule = (
         project_files(".")
         .in_folder("**/uii/**")
@@ -344,17 +437,7 @@ def test_empty_test_golden_has_no_closing_note():
         .in_folder("**/db/**")
     )
 
-    assert failure(rule) == (
-        "Found 1 architecture violation(s):\n"
-        "\n"
-        "Rule:     files in folder '**/uii/**' should not depend on files in folder '**/db/**'\n"
-        f"Compiled: '**/uii/**' = /{glob('**/uii/**')}/\n"
-        f"          '**/db/**' = /{glob('**/db/**')}/\n"
-        "\n"
-        "  1. Empty test: no file matches '**/uii/**' (the files this rule checks), "
-        "so it checks nothing.\n"
-        f"{EMPTY_TEST_GUIDANCE}"
-    )
+    assert_passes(rule)
 
 
 def test_regex_patterns_are_shown_as_written_and_not_compiled():
@@ -362,7 +445,7 @@ def test_regex_patterns_are_shown_as_written_and_not_compiled():
 
     message = failure(rule)
 
-    assert "Rule:     files in path /orders\\.py$/ should have name 'x*.py'\n" in message
+    assert "Rule: files in path /orders\\.py$/ should have name 'x*.py'\n" in message
     assert f"Compiled: 'x*.py' = /{glob('x*.py')}/\n" in message
     assert "orders\\.py$' =" not in message
 
@@ -389,12 +472,13 @@ def test_colored_failure_styles_each_part(monkeypatch):
     message = str(raised.value)
 
     assert message.startswith("\x1b[1;31mFound 1 architecture violation(s):\x1b[0m")
-    assert "\x1b[2mRule:\x1b[0m     \x1b[1mfiles in path" in message
-    assert "\x1b[2mBecause:\x1b[0m  layers\n" in message
+    assert "\x1b[2mRule:\x1b[0m \x1b[1mfiles in path" in message
+    assert "\x1b[2mBecause:\x1b[0m layers\n" in message
     assert "\x1b[2mCompiled:\x1b[0m \x1b[2m'**/orders.py' = /" in message
     assert (
-        "  \x1b[1;31m1.\x1b[0m \x1b[34mapp/ui/orders.py\x1b[0m\x1b[90m:1:1\x1b[0m "
-        "\x1b[90m->\x1b[0m \x1b[34mapp/db/db.py\x1b[0m   \x1b[2mfrom app.db import db\x1b[0m"
+        "  \x1b[1;31m1.\x1b[0m \x1b[1mFile dependency violation\x1b[0m\n"
+        "     \x1b[34mapp/ui/orders.py\x1b[0m\x1b[90m:1:1\x1b[0m "
+        "\x1b[90m->\x1b[0m \x1b[34mapp/db/db.py\x1b[0m   \x1b[2mfrom app.db.db import query\x1b[0m"
     ) in message
     assert message.endswith(f"\x1b[2m{CLOSING_NOTE}\x1b[0m")
 
@@ -415,7 +499,10 @@ def test_format_violations_prints_no_rule_line():
     message = format_violations(violations, color=False)
 
     assert "Rule:" not in message
-    assert message.startswith("Found 1 architecture violation(s):\n\n  1. app/db/db.py:5:5")
+    assert message.startswith(
+        "Found 1 architecture violation(s):\n\n  1. Circular dependency detected\n"
+        "     app/db/db.py:5:5"
+    )
 
 
 class _CustomRule:
@@ -448,7 +535,9 @@ def test_custom_checkable_without_description_prints_no_rule_line():
     message = failure(_CustomRule([_FieldViolation(module="billing", count=2)]))
 
     assert "Rule:" not in message
-    assert "  1. _FieldViolation: module='billing', count=2\n" in message
+    assert (
+        "  1. Architecture violation\n     _FieldViolation: module='billing', count=2\n" in message
+    )
 
 
 def test_failing_description_does_not_hide_violations():
@@ -467,9 +556,11 @@ def test_unknown_violations_never_print_object_addresses():
         color=False,
     )
 
-    assert "  1. _MessageViolation: layering broken in billing\n" in message
-    assert "  2. _OpaqueViolation: payload=<object>\n" in message
-    assert "  3. Violation (no message or fields)\n" in message
+    assert "  1. Architecture violation\n     _MessageViolation: layering broken in billing\n" in (
+        message
+    )
+    assert "  2. Architecture violation\n     _OpaqueViolation: payload=<object>\n" in message
+    assert "  3. Architecture violation\n     Violation (no message or fields)\n" in message
     assert "0x" not in message
     assert "Unknown violation" not in message
 

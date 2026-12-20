@@ -35,7 +35,7 @@ class LinesOfCodeMetric:
 
     def calculate_from_file(self, file_path: str) -> float:
         try:
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
         except (OSError, IOError):
             return 0.0
@@ -56,7 +56,7 @@ class StatementCountMetric:
 
     def calculate_from_file(self, file_path: str) -> float:
         try:
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 source = f.read()
         except (OSError, IOError):
             return 0.0
@@ -81,7 +81,7 @@ class ImportCountMetric:
 
     def calculate_from_file(self, file_path: str) -> float:
         try:
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 source = f.read()
         except (OSError, IOError):
             return 0.0
@@ -106,7 +106,7 @@ class ClassCountMetric:
 
     def calculate_from_file(self, file_path: str) -> float:
         try:
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 source = f.read()
         except (OSError, IOError):
             return 0.0
@@ -131,7 +131,7 @@ class FunctionCountMetric:
 
     def calculate_from_file(self, file_path: str) -> float:
         try:
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 source = f.read()
         except (OSError, IOError):
             return 0.0

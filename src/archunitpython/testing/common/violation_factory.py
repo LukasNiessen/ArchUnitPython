@@ -1,8 +1,9 @@
 """Convert violations to human-readable test messages.
 
-Each violation starts with where it is (``path:line:col`` when known), so people
-and tools can jump to it. What the rule demands is said once, in the header that
-``format_violations`` writes above the violations.
+Each violation starts with its kind (``File dependency violation``), followed by
+where it is: one line per reference, starting with ``path:line:col`` when known,
+so people and tools can jump to it. What the rule demands is said once, in the
+header that ``format_violations`` writes above the violations.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, fields, is_dataclass
 
-from archunitpython.common.assertion.empty_test import checked_nouns, plural
+from archunitpython.common.assertion.empty_test import DEPENDENCY_BETWEEN_FILES, plural
 from archunitpython.common.assertion.violation import EmptyTestViolation, Violation
 from archunitpython.common.extraction.graph import Edge, ImportLocation
 from archunitpython.common.fluentapi.rule_description import (
@@ -35,7 +36,8 @@ from archunitpython.metrics.assertion.metric_thresholds import (
 from archunitpython.slices.assertion.admissible_edges import ViolatingEdge
 
 Segment = tuple[str, str]
-"""A piece of a line and its style: ``path``, ``muted``, ``reference``, ``warning`` or ``text``."""
+"""A piece of a line and its style: ``kind``, ``path``, ``muted``, ``reference``,
+``warning`` or ``text``."""
 
 Line = tuple[Segment, ...]
 
@@ -48,7 +50,7 @@ class TestViolation:
     """A test-friendly violation representation.
 
     Attributes:
-        message: The first line of the violation, as plain text.
+        message: The first line of the violation, its kind, as plain text.
         details: Further lines, as plain text, separated by newlines.
         lines: All lines as styled segments, for colored output.
     """
@@ -71,36 +73,79 @@ class ViolationFactory:
 def _describe(violation: Violation) -> list[Line]:
     if isinstance(violation, EmptyTestViolation):
         return _empty_test(violation)
-    if isinstance(violation, (ViolatingFileDependency, ViolatingExternalModuleDependency)):
-        return _projected_edges([violation.dependency])
+    if isinstance(violation, ViolatingFileDependency):
+        return [_kind("File dependency violation"), *_projected_edges([violation.dependency])]
+    if isinstance(violation, ViolatingExternalModuleDependency):
+        return [
+            _kind("External module dependency violation"),
+            *_projected_edges([violation.dependency]),
+        ]
     if isinstance(violation, ViolatingCycle):
-        return _projected_edges(violation.cycle)
+        return [_kind("Circular dependency detected"), *_projected_edges(violation.cycle)]
     if isinstance(violation, LayerDependencyViolation):
-        header = _aggregate_header(violation.source_layer, violation.target_layer)
+        header = _aggregate_header(
+            "Layer dependency violation", violation.source_layer, violation.target_layer
+        )
         return [header, *_projected_edges([violation.dependency])]
     if isinstance(violation, ViolatingEdge):
         edge = violation.projected_edge
-        return [_aggregate_header(edge.source_label, edge.target_label), *_projected_edges([edge])]
+        header = _aggregate_header(
+            "Slice dependency violation", edge.source_label, edge.target_label
+        )
+        return [header, *_projected_edges([edge])]
     if isinstance(violation, ViolatingNode):
-        return [(("path", display_path(violation.projected_node.label)),)]
+        return [
+            _kind("File pattern violation"),
+            (("path", display_path(violation.projected_node.label)),),
+        ]
     if isinstance(violation, CustomFileViolation):
-        return [(("path", display_path(violation.file_info.path)),)]
+        kind = violation.message.strip() or "Custom condition violation"
+        return [_kind(kind), (("path", display_path(violation.file_info.path)),)]
     if isinstance(violation, MetricViolation):
-        return [_measured(violation.file_path, _metric_measurement(violation))]
+        return [
+            _kind(f"Metric '{violation.metric_name}' violation"),
+            _measured(violation.file_path, _metric_measurement(violation)),
+        ]
     if isinstance(violation, FileCountViolation):
         measurement = f"{violation.metric_name} = {format_number(violation.metric_value)}"
-        return [_measured(violation.file_path, measurement)]
-    return [(("text", _unknown(violation)),)]
+        return [
+            _kind(f"File metric '{violation.metric_name}' violation"),
+            _measured(violation.file_path, measurement),
+        ]
+    return [_kind("Architecture violation"), (("text", _unknown(violation)),)]
+
+
+def _kind(text: str) -> Line:
+    """The first line of a violation: what kind of violation it is."""
+    return (("kind", text),)
 
 
 def _empty_test(violation: EmptyTestViolation) -> list[Line]:
-    noun = violation.noun
-    nouns = plural(noun)
     selection = (
         " and ".join(_written(item) for item in violation.filters) if violation.filters else None
     )
+    if violation.noun == DEPENDENCY_BETWEEN_FILES:
+        # A cycle rule whose files do not depend on each other: files match, so the
+        # pattern is not the likely problem.
+        first = (
+            f"Empty test: none of the files matching {selection} depends on another of them, "
+            "so this rule checks nothing."
+            if selection is not None
+            else "Empty test: no file of the project depends on another one, "
+            "so this rule checks nothing."
+        )
+        rest = [
+            "This check is deliberate: a rule with nothing to check always passes "
+            "and protects nothing.",
+            "If that is expected, or you have another clear reason, "
+            "you can turn this check off with CheckOptions(allow_empty_tests=True).",
+        ]
+        return [(("warning", first),), *((("text", line),) for line in rest)]
+
+    noun = violation.noun
+    nouns = plural(noun)
     first = (
-        f"Empty test: no {noun} matches {selection} (the {checked_nouns(noun)} this rule checks), "
+        f"Empty test: no {noun} matches {selection} (the {nouns} this rule checks), "
         "so it checks nothing."
         if selection is not None
         else f"Empty test: this rule found no {nouns} to check, so it checks nothing."
@@ -159,8 +204,9 @@ def _reference_line(source: str, location: ImportLocation | None, targets: list[
     )
 
 
-def _aggregate_header(source: str, target: str) -> Line:
-    return (("text", source), *_ARROW, ("text", target))
+def _aggregate_header(kind: str, source: str, target: str) -> Line:
+    """``Layer dependency violation: ui -> db``: the kind, then the layers or slices."""
+    return _kind(f"{kind}: {source} -> {target}")
 
 
 def _measured(file_path: str, measurement: str) -> Line:

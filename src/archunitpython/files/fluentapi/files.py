@@ -10,7 +10,11 @@ Usage:
 
 from __future__ import annotations
 
-from archunitpython.common.assertion.empty_test import empty_selection
+from archunitpython.common.assertion.empty_test import (
+    DEPENDENCY_BETWEEN_FILES,
+    FILE,
+    empty_selection,
+)
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph, extract_graph_for_sources
 from archunitpython.common.extraction.graph import Graph
@@ -337,10 +341,6 @@ class CycleFreeFileCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
-        empty = empty_selection(not _selected_files(graph, self._filters), self._filters, options)
-        if empty is not None:
-            return [empty]
-
         edges = project_edges(graph, per_internal_edge())
 
         # Filter edges to only those involving our filtered files
@@ -351,6 +351,14 @@ class CycleFreeFileCondition(RuleRationaleMixin):
                 if matches_all_patterns(e.source_label, self._filters)
                 and matches_all_patterns(e.target_label, self._filters)
             ]
+
+        # Nothing to check if no matching file depends on another one; say which
+        # it is: no file matches, or the files that match do not depend on each other.
+        if not edges:
+            noun = DEPENDENCY_BETWEEN_FILES if _selected_files(graph, self._filters) else FILE
+            empty = empty_selection(True, self._filters, options, noun=noun)
+            if empty is not None:
+                return [empty]
 
         # One violation per distinct shortest cycle through a file. Every simple cycle
         # could mean thousands of overlapping cycles (and a search that does not end)
@@ -388,15 +396,6 @@ class DependOnFileCondition(RuleRationaleMixin):
         graph = extract_graph_for_sources(
             self._project_path, self._subject_filters, options=options
         )
-        empty = empty_selection(
-            not _selected_files(graph, self._subject_filters),
-            self._subject_filters,
-            options,
-            is_negated=self._is_negated,
-        )
-        if empty is not None:
-            return [empty]
-
         edges = project_edges(graph, per_internal_edge())
 
         return gather_depend_on_file_violations(
@@ -439,15 +438,6 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
-        empty = empty_selection(
-            not _selected_files(graph, self._subject_filters),
-            self._subject_filters,
-            options,
-            is_negated=self._is_negated,
-        )
-        if empty is not None:
-            return [empty]
-
         edges = project_edges(graph, per_external_edge())
 
         return gather_depend_on_external_module_violations(
@@ -519,15 +509,6 @@ class CustomFileCheckableCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
-        empty = empty_selection(
-            not _selected_files(graph, self._filters),
-            self._filters,
-            options,
-            is_negated=self._is_negated,
-        )
-        if empty is not None:
-            return [empty]
-
         nodes = project_to_nodes(graph)
 
         return gather_custom_file_violations(

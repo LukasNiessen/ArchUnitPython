@@ -85,7 +85,8 @@ class TestLayeredArchitecture:
         )
 
         result = format_violations(violations, color=False)
-        assert "  1. controllers -> services\n" in result
+        assert "Layer dependency violation" in result
+        assert "  1. Layer dependency violation: controllers -> services\n" in result
         assert "controllers/controller.py:" in result
 
     def test_because_is_available_on_layered_architectures(self):
@@ -100,7 +101,7 @@ class TestLayeredArchitecture:
         with pytest.raises(ValueError):
             rule.because("")
 
-    def test_each_empty_layer_a_rule_checks_is_reported(self):
+    def test_empty_layers_are_not_an_empty_test_as_before(self):
         violations = (
             _sample_layers()
             .layer("legacy")
@@ -116,12 +117,8 @@ class TestLayeredArchitecture:
             .check()
         )
 
-        empty = [v for v in violations if isinstance(v, EmptyTestViolation)]
-        assert [[f.source for f in v.filters] for v in empty] == [
-            ["**/legacy*"],
-            ["**/gateways*"],
-        ]
-        assert not [v for v in violations if isinstance(v, LayerDependencyViolation)]
+        assert not [v for v in violations if isinstance(v, EmptyTestViolation)]
+        assert violations == []
 
     def test_empty_target_layers_are_not_reported(self):
         # Keeping a layer away from one with no files yet still protects.
@@ -149,28 +146,27 @@ class TestLayeredArchitecture:
         assert violations == []
 
     @pytest.mark.parametrize(
-        ("rule", "message"),
+        ("rule", "undefined"),
         [
             (
                 lambda layers: layers.where_layer("controllers").may_only_depend_on_layers(
                     "services", "gateways"
                 ),
-                "layer 'gateways' is not defined: define it with "
-                ".layer('gateways').defined_by_folder(...) or .defined_by(...)",
+                ["gateways"],
             ),
             (
                 lambda layers: layers.where_layer("ghost").may_not_depend_on_layers("gateways"),
-                "layers 'ghost', 'gateways' are not defined: define each with "
-                ".layer(name).defined_by_folder(...) or .defined_by(...)",
+                ["ghost", "gateways"],
             ),
         ],
         ids=["one", "several"],
     )
-    def test_undefined_layers_are_an_error(self, rule, message):
-        with pytest.raises(ValueError) as error:
-            rule(_sample_layers()).check()
+    def test_undefined_layers_have_no_files_as_before(self, rule, undefined):
+        architecture = rule(_sample_layers())
 
-        assert str(error.value) == message
+        assert architecture.check() == []
+        for name in undefined:
+            assert f"layer '{name}' (not defined)" in architecture._describe().sentence
 
     def test_rule_sentence_names_layers_with_their_patterns_once(self):
         rule = (

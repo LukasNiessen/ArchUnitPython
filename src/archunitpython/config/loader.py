@@ -99,7 +99,7 @@ def _build_rule(project_path: str, item: Any, index: int) -> ConfiguredRule:
 
     rule_type = _required_string(item, "type", index)
     name = _optional_string(item, "name") or f"{rule_type} rule #{index}"
-    because = _optional_string(item, "because")
+    because = item.get("because")
     rule: CycleFreeFileCondition | DependOnFileCondition | DependOnExternalModuleCondition
     if rule_type == "no_cycles":
         subject = _optional_string(item, "subject")
@@ -134,7 +134,9 @@ def _build_rule(project_path: str, item: Any, index: int) -> ConfiguredRule:
             "no_cycles, forbidden_dependency, forbidden_external_dependency."
         )
 
-    if because is not None:
+    # Other keys are ignored, as "because" was before it had a meaning, so a value
+    # that is not a usable reason is ignored too rather than rejected.
+    if isinstance(because, str) and because.strip():
         rule = rule.because(because)
     return ConfiguredRule(name=name, rule=rule)
 

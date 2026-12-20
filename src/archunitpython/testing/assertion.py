@@ -21,9 +21,8 @@ the code and changing the rule; this says which one is usually right without
 forbidding the other.
 """
 
-_LABEL_WIDTH = len("Compiled: ")
-
 _SEGMENT_STYLES = {
+    "kind": "1",
     "path": "34",
     "muted": "90",
     "reference": "2",
@@ -90,14 +89,13 @@ def _format_report(
 
 
 def _labeled(label: str, value: str, code: str | None, color: bool | None) -> list[str]:
-    """A dimmed label and its value, continuation lines aligned under the value."""
+    """A dimmed label and its value, continuation lines aligned under the value.
+
+    One space follows the label, so ``Because: <reason>`` reads as it always has.
+    """
     lines: list[str] = []
     for index, line in enumerate(value.split("\n")):
-        lead = (
-            ColorUtils.style(label, "2", color) + " " * (_LABEL_WIDTH - len(label))
-            if index == 0
-            else " " * _LABEL_WIDTH
-        )
+        lead = ColorUtils.style(label, "2", color) + " " if index == 0 else " " * (len(label) + 1)
         lines.append(lead + (ColorUtils.style(line, code, color) if code else line))
     return lines
 

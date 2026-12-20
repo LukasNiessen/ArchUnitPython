@@ -17,6 +17,12 @@ class CheckOptions:
     logging: LoggingOptions | None = None
     clear_cache: bool = False
     ignore_type_checking_imports: bool = False
+    extended_dependencies: bool = False
+    """Also find dependencies that the default analysis does not: more forms of dynamic
+    imports, attribute chains through imported packages (``app.db.query()`` after
+    ``import app``), and ``from package import module`` as a dependency on the module
+    rather than on the package's ``__init__.py``. Off by default, so that results stay
+    as in earlier versions."""
 
 
 T = TypeVar("T", bound="RuleRationaleMixin")

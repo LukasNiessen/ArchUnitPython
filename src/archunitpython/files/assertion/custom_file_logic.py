@@ -42,7 +42,7 @@ def _build_file_info(file_path: str) -> FileInfo:
     directory = os.path.dirname(file_path)
 
     try:
-        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
     except (OSError, IOError):
         content = ""

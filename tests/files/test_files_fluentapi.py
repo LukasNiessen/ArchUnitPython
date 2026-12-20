@@ -143,6 +143,7 @@ class TestDependOnExternalModules:
         )
         violations = rule.check()
         result = format_violations(violations, color=False)
+        assert "  1. External module dependency violation\n" in result
         assert re.search(r"utils/helpers\.py:\d+:1 -> json   import json\n", result)
 
 
@@ -171,12 +172,12 @@ class TestCustomCondition:
         custom_violations = [v for v in violations if isinstance(v, CustomFileViolation)]
         assert len(custom_violations) == 0
 
-    def test_content_has_no_byte_order_mark(self, tmp_path):
+    def test_content_keeps_a_byte_order_mark_as_before(self, tmp_path):
         (tmp_path / "module.py").write_bytes(b"\xef\xbb\xbfimport os\n")
         rule = (
             project_files(str(tmp_path))
             .should()
-            .adhere_to(lambda f: f.content == "import os\n", "Content as Python reads it")
+            .adhere_to(lambda f: f.content == "\ufeffimport os\n", "Content as read so far")
         )
 
         assert rule.check() == []
@@ -199,32 +200,68 @@ class TestEmptyTestDetection:
         violations = rule.check(CheckOptions(allow_empty_tests=True))
         assert len(violations) == 0
 
+    @pytest.mark.parametrize("negated", [False, True])
+    def test_naming_rule_reports_an_empty_subject(self, negated):
+        from archunitpython.common.fluentapi.checkable import CheckOptions
+
+        files = project_files(FIXTURES_DIR).in_folder("**/nonexistent*")
+        rule = (files.should_not() if negated else files.should()).have_name("*.py")
+
+        violations = rule.check()
+        assert len(violations) == 1
+        assert isinstance(violations[0], EmptyTestViolation)
+        assert violations[0].noun == "file"
+        assert violations[0].is_negated is negated
+        assert violations[0].message == "No files found matching the specified patterns"
+        assert rule.check(CheckOptions(allow_empty_tests=True)) == []
+
     @pytest.mark.parametrize(
         "rule_for",
         [
             lambda files: files.should_not().depend_on_files().in_folder("**/models*"),
             lambda files: files.should().depend_on_files().in_folder("**/models*"),
             lambda files: files.should_not().depend_on_external_modules().matching("json"),
-            lambda files: files.should().adhere_to(lambda f: True, "anything"),
-            lambda files: files.should().have_name("*.py"),
+            lambda files: files.should().depend_on_external_modules().matching("json"),
+            lambda files: files.should().adhere_to(lambda f: False, "anything"),
+            lambda files: files.should_not().adhere_to(lambda f: True, "anything"),
         ],
-        ids=["depend on files", "only depend on files", "external", "custom", "naming"],
+        ids=[
+            "depend on files",
+            "only depend on files",
+            "external",
+            "only external",
+            "custom",
+            "negated custom",
+        ],
     )
-    def test_every_rule_reports_an_empty_subject(self, rule_for):
+    def test_other_rules_with_an_empty_subject_pass_as_before(self, rule_for):
+        rule = rule_for(project_files(FIXTURES_DIR).in_folder("**/nonexistent*"))
+
+        assert rule.check() == []
+
+    def test_cycle_rule_on_files_without_internal_imports_is_an_empty_test(self):
+        from archunitpython.common.assertion.empty_test import DEPENDENCY_BETWEEN_FILES
         from archunitpython.common.fluentapi.checkable import CheckOptions
 
-        rule = rule_for(project_files(FIXTURES_DIR).in_folder("**/nonexistent*"))
+        rule = project_files(FIXTURES_DIR).in_folder("**/utils*").should().have_no_cycles()
 
         violations = rule.check()
         assert len(violations) == 1
         assert isinstance(violations[0], EmptyTestViolation)
-        assert violations[0].noun == "file"
+        assert violations[0].noun == DEPENDENCY_BETWEEN_FILES
+        assert violations[0].message == "No files found matching the specified patterns"
+        assert "none of the files matching '**/utils*' depends on another of them" in (
+            format_violations(violations, color=False)
+        )
         assert rule.check(CheckOptions(allow_empty_tests=True)) == []
 
-    def test_cycle_rule_on_files_without_internal_imports_is_not_empty(self):
-        rule = project_files(FIXTURES_DIR).in_folder("**/utils*").should().have_no_cycles()
+    def test_cycle_rule_matching_no_file_says_so(self):
+        violations = (
+            project_files(FIXTURES_DIR).in_folder("**/nonexistent*").should().have_no_cycles()
+        ).check()
 
-        assert rule.check() == []
+        assert violations[0].noun == "file"
+        assert "no file matches '**/nonexistent*'" in format_violations(violations, color=False)
 
     def test_dependency_targets_matching_nothing_are_not_an_empty_test(self):
         rule = (

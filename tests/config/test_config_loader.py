@@ -144,18 +144,21 @@ class TestRulesFromConfig:
             assert_passes(rule, color=False)
         message = str(error.value)
         assert (
-            "Rule:     files in path '**/controllers/**' should not depend on files in path "
+            "Rule: files in path '**/controllers/**' should not depend on files in path "
             "'**/services/**'\n"
-            "Because:  Controllers must go through the API layer.\n"
+            "Because: Controllers must go through the API layer.\n"
         ) in message
         assert "controllers/controller.py:1:1 -> " in message
 
-    @pytest.mark.parametrize("because", ["", "   ", 42, ["reason"]])
-    def test_rejects_invalid_because(self, because):
+    @pytest.mark.parametrize("because", ["", "   ", 42, ["reason"], None])
+    def test_ignores_a_because_that_is_no_reason_as_before(self, because):
+        # Configs could carry any value under keys the loader did not know yet.
         config_path = self._forbidden_dependency_config(because=because)
 
-        with pytest.raises(UserError, match="'because' must be a non-empty string"):
-            rules_from_config(config_path)
+        rule = rules_from_config(config_path)[0]
+
+        assert rule.because_reason is None
+        assert len(rule.check()) == 1
 
     def test_configured_rule_because_returns_a_new_rule(self):
         rule = rules_from_config(self._forbidden_dependency_config())[0]

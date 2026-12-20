@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from archunitpython.common.assertion.empty_test import empty_selection
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
@@ -53,10 +52,13 @@ class LayeredArchitecture(RuleRationaleMixin):
         mentioned: set[str] = set()
 
         def mention(name: str) -> str:
-            filters = self._layers.get(name, [])
-            if name in mentioned or not filters:
+            if name in mentioned:
                 return f"layer '{name}'"
             mentioned.add(name)
+            filters = self._layers.get(name, [])
+            if not filters:
+                # A layer without patterns has no files, so its policies check nothing.
+                return f"layer '{name}' (not defined)"
             return f"layer '{name}' ({' or '.join(describe_filter(f) for f in filters)})"
 
         policies: list[str] = []
@@ -91,46 +93,15 @@ class LayeredArchitecture(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        undefined = [name for name in self._layer_names() if not self._layers.get(name)]
-        if len(undefined) == 1:
-            raise ValueError(
-                f"layer '{undefined[0]}' is not defined: define it with "
-                f".layer('{undefined[0]}').defined_by_folder(...) or .defined_by(...)"
-            )
-        if undefined:
-            names = ", ".join(f"'{name}'" for name in undefined)
-            raise ValueError(
-                f"layers {names} are not defined: define each with "
-                ".layer(name).defined_by_folder(...) or .defined_by(...)"
-            )
-
         graph = extract_graph(self._project_path, options=options)
+        edges = project_edges(graph, per_internal_edge())
         layer_definitions = [
             LayerDefinition(name=name, filters=tuple(filters))
             for name, filters in self._layers.items()
+            if filters
         ]
 
-        # Only the layers whose dependencies a rule checks are guarded: a rule that
-        # keeps a layer from depending on a layer with no files yet still protects.
-        files = [edge.source for edge in graph if edge.source == edge.target]
-        empty_layers: list[Violation] = []
-        for definition in layer_definitions:
-            if (
-                definition.name not in self._allowed_dependencies
-                and definition.name not in self._forbidden_dependencies
-            ):
-                continue
-            empty = empty_selection(
-                not any(definition.matches(file) for file in files),
-                definition.filters,
-                options,
-            )
-            if empty is not None:
-                empty_layers.append(empty)
-
-        edges = project_edges(graph, per_internal_edge())
-        # The other layers can still be checked, so report both.
-        return empty_layers + gather_layer_dependency_violations(
+        return gather_layer_dependency_violations(
             edges,
             layer_definitions,
             self._allowed_dependencies,

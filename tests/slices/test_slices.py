@@ -5,10 +5,8 @@ import re
 
 import pytest
 
-from archunitpython.common.assertion.violation import EmptyTestViolation
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
 from archunitpython.common.extraction.graph import Edge
-from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.projection.types import ProjectedEdge
 from archunitpython.slices.assertion.admissible_edges import (
     CoherenceOptions,
@@ -297,7 +295,7 @@ class TestSlicesFluentAPI:
         assert edge_violations[0].projected_edge.source_label == "services"
         assert edge_violations[0].projected_edge.target_label == "models"
 
-    def test_slice_definition_matching_no_file_is_an_empty_test(self):
+    def test_slice_definition_matching_no_file_passes_as_before(self):
         rules = [
             project_slices(FIXTURES_DIR)
             .defined_by("nowhere/(**)/")
@@ -310,32 +308,28 @@ class TestSlicesFluentAPI:
         ]
 
         for rule in rules:
-            violations = rule.check()
-            assert len(violations) == 1
-            assert isinstance(violations[0], EmptyTestViolation)
-            assert rule.check(CheckOptions(allow_empty_tests=True)) == []
+            assert rule.check() == []
 
-    @pytest.mark.parametrize(
-        ("pattern", "example"),
-        [("app/**/", "app/(**)/"), ("app/*/*.py", "app/(**)/*.py"), ("app/", "src/(**)/")],
-    )
-    def test_slice_pattern_without_a_group_is_an_error(self, pattern, example):
-        with pytest.raises(ValueError) as error:
-            project_slices(FIXTURES_DIR).defined_by(pattern)
-
-        assert str(error.value) == (
-            f"slice pattern '{pattern}' has no (**) group, so it cannot name slices; "
-            f"write the part of the path that names a slice as (**), e.g. '{example}'"
+    @pytest.mark.parametrize("pattern", ["**/", "sample_project/*/*.py", "sample_project/"])
+    def test_slice_pattern_without_a_group_names_no_slice_as_before(self, pattern):
+        rule = (
+            project_slices(FIXTURES_DIR)
+            .defined_by(pattern)
+            .should_not()
+            .contain_dependency("controllers", "services")
         )
 
-    def test_slice_regex_without_a_group_is_an_error(self):
-        with pytest.raises(ValueError) as error:
-            project_slices(FIXTURES_DIR).defined_by_regex(re.compile(r"/src/[^/]+/"))
+        assert rule.check() == []
 
-        assert str(error.value) == (
-            "slice regex //src/[^/]+// has no capture group, so it cannot name slices; "
-            "capture the part of the path that names a slice, e.g. /src/([^/]+)/"
+    def test_slice_regex_without_a_group_names_no_slice_as_before(self):
+        rule = (
+            project_slices(FIXTURES_DIR)
+            .defined_by_regex(re.compile(r"/sample_project/[^/]+/"))
+            .should_not()
+            .contain_dependency("controllers", "services")
         )
+
+        assert rule.check() == []
 
     def test_rule_sentences(self):
         puml_path = os.path.join(FIXTURES_DIR, "architecture.puml")

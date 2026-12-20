@@ -31,7 +31,7 @@ def test_colored_output_preserves_plain_text(violations):
     assert "\x1b[1;31m" in colored
     assert "\x1b[34m" in colored
     assert re.sub(r"\x1b\[[0-9;]*m", "", colored) == plain
-    assert "  1. api.py -> db.py\n     db.py -> api.py" in plain
+    assert "  1. Circular dependency detected\n     api.py -> db.py\n     db.py -> api.py" in plain
 
 
 @pytest.mark.parametrize(

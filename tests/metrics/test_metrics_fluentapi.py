@@ -7,14 +7,11 @@ from uuid import uuid4
 
 import pytest
 
-from archunitpython.common.assertion.violation import EmptyTestViolation
-from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.metrics.assertion.metric_thresholds import (
     FileCountViolation,
     MetricViolation,
 )
 from archunitpython.metrics.fluentapi.metrics import metrics
-from archunitpython.testing.assertion import format_violations
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "fixtures", "metrics_project"
@@ -192,32 +189,22 @@ class TestMetricsFiltering:
 
 class TestMetricsEmptySelection:
     @pytest.mark.parametrize(
-        ("rule_for", "noun"),
+        "rule_for",
         [
-            (lambda m: m.count().method_count().should_be_below(5), "class"),
-            (lambda m: m.lcom().lcom96b().should_be_below(1), "class"),
-            (lambda m: m.count().lines_of_code().should_be_below(5), "file"),
-            (lambda m: m.distance().abstractness().should_be_below(1), "file with a class"),
-            (lambda m: m.distance().not_in_zone_of_pain(), "file with a class"),
-            (lambda m: m.custom_metric("Size", "", lambda c: 1.0).should_be_below(5), "class"),
-            (
-                lambda m: m.custom_metric("Size", "", lambda c: 1.0).should_satisfy(
-                    lambda value, c: True
-                ),
-                "class",
+            lambda m: m.count().method_count().should_be_above(5),
+            lambda m: m.lcom().lcom96b().should_be_above(1),
+            lambda m: m.count().lines_of_code().should_be_above(5),
+            lambda m: m.custom_metric("Size", "", lambda c: 1.0).should_be_above(5),
+            lambda m: m.custom_metric("Size", "", lambda c: 1.0).should_satisfy(
+                lambda value, c: False
             ),
         ],
-        ids=["class", "lcom", "file", "distance", "zone", "custom", "custom assertion"],
+        ids=["class", "lcom", "file", "custom", "custom assertion"],
     )
-    def test_every_metric_rule_reports_an_empty_selection(self, rule_for, noun):
+    def test_metric_rules_with_an_empty_selection_pass_as_before(self, rule_for):
         rule = rule_for(metrics(FIXTURES_DIR).in_folder("**/nonexistent"))
 
-        violations = rule.check()
-
-        assert len(violations) == 1
-        assert isinstance(violations[0], EmptyTestViolation)
-        assert violations[0].noun == noun
-        assert rule.check(CheckOptions(allow_empty_tests=True)) == []
+        assert rule.check() == []
 
 
 class TestDistanceFilters:
@@ -232,17 +219,22 @@ class TestDistanceFilters:
             )
         return str(tmp_path)
 
-    def test_distance_rules_check_only_selected_files(self, tmp_path):
+    def test_distance_rules_check_every_file_as_before(self, tmp_path):
+        # Distance metrics do not apply filters; the rule sentence says so.
         project = self._project(tmp_path)
         builder = metrics(project)
 
         def folders(rule):
             return sorted(os.path.basename(os.path.dirname(v.file_path)) for v in rule.check())
 
+        filtered = builder.in_folder("**/core").distance().abstractness().should_be_below(0.5)
+
         assert folders(builder.distance().abstractness().should_be_below(0.5)) == ["core", "edge"]
-        assert folders(
-            builder.in_folder("**/core").distance().abstractness().should_be_below(0.5)
-        ) == ["core"]
+        assert folders(filtered) == ["core", "edge"]
+        assert filtered._describe().sentence == (
+            "files should have abstractness below 0.5 "
+            "(distance metrics do not apply the filters '**/core')"
+        )
 
     @pytest.mark.parametrize(
         "rule_for",
@@ -257,16 +249,13 @@ class TestDistanceFilters:
         path.parent.mkdir()
         path.write_text("def helper():\n    return 1\n", encoding="utf-8")
 
-        violations = rule_for(metrics(str(tmp_path)).in_folder("**/utils")).check()
-
-        assert format_violations(violations, color=False).splitlines()[2] == (
-            "  1. Empty test: no file with a class matches '**/utils' "
-            "(the files this rule checks), so it checks nothing."
-        )
+        assert rule_for(metrics(str(tmp_path)).in_folder("**/utils")).check() == []
 
 
 class TestByteOrderMark:
-    def test_files_with_a_byte_order_mark_are_measured(self, tmp_path):
+    def test_files_with_a_byte_order_mark_are_read_as_before(self, tmp_path):
+        # Python's parser rejects the decoded byte order mark, so classes in such a
+        # file are not found, and the first line counts as code.
         (tmp_path / "model.py").write_bytes(
             b"\xef\xbb\xbf# model\nclass Model:\n    def save(self):\n        pass\n"
         )
@@ -276,9 +265,9 @@ class TestByteOrderMark:
         classes = selected.classes().should_be_below(1).check()
         lines = selected.lines_of_code().should_be_below(3).check()
 
-        assert [(v.class_name, v.metric_value) for v in methods] == [("Model", 1.0)]
-        assert [v.metric_value for v in classes] == [1.0]
-        assert [v.metric_value for v in lines] == [3.0]
+        assert methods == []
+        assert classes == []
+        assert [v.metric_value for v in lines] == [4.0]
 
 
 class TestMetricRuleSentences:
@@ -295,12 +284,17 @@ class TestMetricRuleSentences:
             .should_be_below(0.3)
             ._describe()
             .sentence
-            == "files in folder '**/metrics_project' should have distance from the main "
-            "sequence below 0.3"
+            == "files should have distance from the main sequence below 0.3 "
+            "(distance metrics do not apply the filters '**/metrics_project')"
         )
         assert (
             selected.distance().not_in_zone_of_pain()._describe().sentence
-            == "files in folder '**/metrics_project' should not be in the zone of pain"
+            == "files should not be in the zone of pain "
+            "(distance metrics do not apply the filters '**/metrics_project')"
+        )
+        assert (
+            metrics(FIXTURES_DIR).distance().not_in_zone_of_pain()._describe().sentence
+            == "files should not be in the zone of pain"
         )
         assert (
             metrics(FIXTURES_DIR)
