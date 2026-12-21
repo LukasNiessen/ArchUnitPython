@@ -13,6 +13,7 @@ from archunitpython.files.assertion.depend_on_external_modules import (
     ViolatingExternalModuleDependency,
 )
 from archunitpython.files.assertion.depend_on_files import ViolatingFileDependency
+from archunitpython.testing import assert_passes
 
 
 class TestRulesFromConfig:
@@ -113,3 +114,59 @@ class TestRulesFromConfig:
 
         with pytest.raises(UserError, match="Unsupported rule type"):
             rules_from_config(config_path)
+
+    def _forbidden_dependency_config(self, **extra: object) -> str:
+        self._write("src/controllers/controller.py", "from services.service import Service\n")
+        self._write("src/services/service.py", "class Service:\n    pass\n")
+        return self._write_config(
+            {
+                "project_path": "src",
+                "rules": [
+                    {
+                        "type": "forbidden_dependency",
+                        "source": "**/controllers/**",
+                        "target": "**/services/**",
+                        **extra,
+                    }
+                ],
+            }
+        )
+
+    def test_because_key_is_printed_with_the_failure(self):
+        config_path = self._forbidden_dependency_config(
+            because="  Controllers must go through the API layer.  "
+        )
+
+        rule = rules_from_config(config_path)[0]
+
+        assert rule.because_reason == "Controllers must go through the API layer."
+        with pytest.raises(AssertionError) as error:
+            assert_passes(rule, color=False)
+        message = str(error.value)
+        assert (
+            "Rule: files in path '**/controllers/**' should not depend on files in path "
+            "'**/services/**'\n"
+            "Because: Controllers must go through the API layer.\n"
+        ) in message
+        assert "controllers/controller.py:1:1 -> " in message
+
+    @pytest.mark.parametrize("because", ["", "   ", 42, ["reason"], None])
+    def test_ignores_a_because_that_is_no_reason_as_before(self, because):
+        # Configs could carry any value under keys the loader did not know yet.
+        config_path = self._forbidden_dependency_config(because=because)
+
+        rule = rules_from_config(config_path)[0]
+
+        assert rule.because_reason is None
+        assert len(rule.check()) == 1
+
+    def test_configured_rule_because_returns_a_new_rule(self):
+        rule = rules_from_config(self._forbidden_dependency_config())[0]
+
+        explained = rule.because("Keep controllers thin.")
+
+        assert explained.because_reason == "Keep controllers thin."
+        assert explained.name == rule.name
+        assert rule.because_reason is None
+        with pytest.raises(ValueError):
+            rule.because("  ")

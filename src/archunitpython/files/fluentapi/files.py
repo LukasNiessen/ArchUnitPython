@@ -10,18 +10,29 @@ Usage:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
-from archunitpython.common.assertion.violation import EmptyTestViolation, Violation
+from archunitpython.common.assertion.empty_test import (
+    DEPENDENCY_BETWEEN_FILES,
+    FILE,
+    empty_selection,
+)
+from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph, extract_graph_for_sources
+from archunitpython.common.extraction.graph import Graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
+from archunitpython.common.fluentapi.rule_description import (
+    RuleDescription,
+    compiled_globs,
+    describe_expectation,
+    describe_selection,
+    written_pattern,
+)
 from archunitpython.common.pattern_matching import matches_all_patterns
 from archunitpython.common.projection.edge_projections import (
     per_external_edge,
     per_internal_edge,
 )
-from archunitpython.common.projection.project_cycles import project_cycles
+from archunitpython.common.projection.project_cycles import project_shortest_cycles
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.projection.project_nodes import project_to_nodes
 from archunitpython.common.projection.types import ProjectedNode
@@ -305,22 +316,13 @@ def _get_filtered_nodes(
     return [n for n in nodes if matches_all_patterns(n.label, filters)]
 
 
-def _check_empty_test(
-    filtered_items: Sequence[object],
-    filters: list[Filter],
-    is_negated: bool,
-    options: CheckOptions | None,
-) -> list[Violation] | None:
-    """Check for empty test condition."""
-    if not filtered_items and not (options and options.allow_empty_tests):
-        return [
-            EmptyTestViolation(
-                filters=filters,
-                message="No files found matching the specified patterns",
-                is_negated=is_negated,
-            )
-        ]
-    return None
+def _selected_files(graph: Graph, filters: list[Filter]) -> list[str]:
+    """Return the analysed files (each has a self-edge) that match all filters."""
+    return [
+        edge.source
+        for edge in graph
+        if edge.source == edge.target and matches_all_patterns(edge.source, filters)
+    ]
 
 
 class CycleFreeFileCondition(RuleRationaleMixin):
@@ -329,6 +331,12 @@ class CycleFreeFileCondition(RuleRationaleMixin):
     def __init__(self, project_path: str | None, filters: list[Filter]) -> None:
         self._project_path = project_path
         self._filters = filters
+
+    def _describe(self) -> RuleDescription:
+        return RuleDescription(
+            f"{describe_selection('files', self._filters)} should have no cycles",
+            compiled_globs(self._filters),
+        )
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
@@ -344,11 +352,18 @@ class CycleFreeFileCondition(RuleRationaleMixin):
                 and matches_all_patterns(e.target_label, self._filters)
             ]
 
-        empty = _check_empty_test(edges, self._filters, False, options)
-        if empty is not None:
-            return empty
+        # Nothing to check if no matching file depends on another one; say which
+        # it is: no file matches, or the files that match do not depend on each other.
+        if not edges:
+            noun = DEPENDENCY_BETWEEN_FILES if _selected_files(graph, self._filters) else FILE
+            empty = empty_selection(True, self._filters, options, noun=noun)
+            if empty is not None:
+                return [empty]
 
-        cycles = project_cycles(edges)
+        # One violation per distinct shortest cycle through a file. Every simple cycle
+        # could mean thousands of overlapping cycles (and a search that does not end)
+        # for a few package imports; these still show every file that is on a cycle.
+        cycles = project_shortest_cycles(edges)
         return gather_cycle_violations(cycles)
 
 
@@ -366,6 +381,15 @@ class DependOnFileCondition(RuleRationaleMixin):
         self._subject_filters = subject_filters
         self._object_filters = object_filters
         self._is_negated = is_negated
+
+    def _describe(self) -> RuleDescription:
+        verb = "should not depend on" if self._is_negated else "should only depend on"
+        subjects = describe_selection("files", self._subject_filters)
+        objects = describe_selection("files", self._object_filters)
+        return RuleDescription(
+            f"{subjects} {verb} {objects}",
+            compiled_globs([*self._subject_filters, *self._object_filters]),
+        )
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
@@ -402,6 +426,15 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
         self._module_filters.append(RegexFactory.path_matcher(module_name))
         return self
 
+    def _describe(self) -> RuleDescription:
+        verb = "should not depend on" if self._is_negated else "should only depend on"
+        modules = " or ".join(written_pattern(filter_) for filter_ in self._module_filters)
+        subjects = describe_selection("files", self._subject_filters)
+        return RuleDescription(
+            f"{subjects} {verb} external modules matching {modules}",
+            compiled_globs([*self._subject_filters, *self._module_filters]),
+        )
+
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
@@ -430,13 +463,21 @@ class MatchPatternFileCondition(RuleRationaleMixin):
         self._check_filters = check_filters
         self._is_negated = is_negated
 
+    def _describe(self) -> RuleDescription:
+        verb = "should not" if self._is_negated else "should"
+        expectation = " and ".join(describe_expectation(f) for f in self._check_filters)
+        return RuleDescription(
+            f"{describe_selection('files', self._pre_filters)} {verb} {expectation}",
+            compiled_globs([*self._pre_filters, *self._check_filters]),
+        )
+
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         nodes = _get_filtered_nodes(self._project_path, self._pre_filters, options)
 
-        empty = _check_empty_test(nodes, self._pre_filters, self._is_negated, options)
+        empty = empty_selection(not nodes, self._pre_filters, options, is_negated=self._is_negated)
         if empty is not None:
-            return empty
+            return [empty]
 
         return gather_regex_matching_violations(nodes, self._check_filters, self._is_negated)
 
@@ -457,6 +498,13 @@ class CustomFileCheckableCondition(RuleRationaleMixin):
         self._condition = condition
         self._message = message
         self._is_negated = is_negated
+
+    def _describe(self) -> RuleDescription:
+        verb = "should not adhere to" if self._is_negated else "should adhere to"
+        return RuleDescription(
+            f"{describe_selection('files', self._filters)} {verb} '{self._message}'",
+            compiled_globs(self._filters),
+        )
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:

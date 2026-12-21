@@ -5,6 +5,8 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
+
 from archunitpython.metrics.assertion.metric_thresholds import (
     FileCountViolation,
     MetricViolation,
@@ -183,3 +185,122 @@ class TestMetricsFiltering:
         )
         metric_violations = [v for v in violations if isinstance(v, MetricViolation)]
         assert len(metric_violations) == 0
+
+
+class TestMetricsEmptySelection:
+    @pytest.mark.parametrize(
+        "rule_for",
+        [
+            lambda m: m.count().method_count().should_be_above(5),
+            lambda m: m.lcom().lcom96b().should_be_above(1),
+            lambda m: m.count().lines_of_code().should_be_above(5),
+            lambda m: m.custom_metric("Size", "", lambda c: 1.0).should_be_above(5),
+            lambda m: m.custom_metric("Size", "", lambda c: 1.0).should_satisfy(
+                lambda value, c: False
+            ),
+        ],
+        ids=["class", "lcom", "file", "custom", "custom assertion"],
+    )
+    def test_metric_rules_with_an_empty_selection_pass_as_before(self, rule_for):
+        rule = rule_for(metrics(FIXTURES_DIR).in_folder("**/nonexistent"))
+
+        assert rule.check() == []
+
+
+class TestDistanceFilters:
+    def _project(self, tmp_path):
+        for folder in ("core", "edge"):
+            path = tmp_path / folder / "service.py"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "from abc import ABC\n\n\nclass Base(ABC):\n    pass\n\n\n"
+                "class Impl(Base):\n    pass\n",
+                encoding="utf-8",
+            )
+        return str(tmp_path)
+
+    def test_distance_rules_check_every_file_as_before(self, tmp_path):
+        # Distance metrics do not apply filters; the rule sentence says so.
+        project = self._project(tmp_path)
+        builder = metrics(project)
+
+        def folders(rule):
+            return sorted(os.path.basename(os.path.dirname(v.file_path)) for v in rule.check())
+
+        filtered = builder.in_folder("**/core").distance().abstractness().should_be_below(0.5)
+
+        assert folders(builder.distance().abstractness().should_be_below(0.5)) == ["core", "edge"]
+        assert folders(filtered) == ["core", "edge"]
+        assert filtered._describe().sentence == (
+            "files should have abstractness below 0.5 "
+            "(distance metrics do not apply the filters '**/core')"
+        )
+
+    @pytest.mark.parametrize(
+        "rule_for",
+        [
+            lambda m: m.distance().abstractness().should_be_below(0.5),
+            lambda m: m.distance().not_in_zone_of_pain(),
+        ],
+        ids=["distance", "zone"],
+    )
+    def test_files_without_classes_are_not_measured(self, tmp_path, rule_for):
+        path = tmp_path / "utils" / "helpers.py"
+        path.parent.mkdir()
+        path.write_text("def helper():\n    return 1\n", encoding="utf-8")
+
+        assert rule_for(metrics(str(tmp_path)).in_folder("**/utils")).check() == []
+
+
+class TestByteOrderMark:
+    def test_files_with_a_byte_order_mark_are_read_as_before(self, tmp_path):
+        # Python's parser rejects the decoded byte order mark, so classes in such a
+        # file are not found, and the first line counts as code.
+        (tmp_path / "model.py").write_bytes(
+            b"\xef\xbb\xbf# model\nclass Model:\n    def save(self):\n        pass\n"
+        )
+        selected = metrics(str(tmp_path)).count()
+
+        methods = selected.method_count().should_be_below(1).check()
+        classes = selected.classes().should_be_below(1).check()
+        lines = selected.lines_of_code().should_be_below(3).check()
+
+        assert methods == []
+        assert classes == []
+        assert [v.metric_value for v in lines] == [4.0]
+
+
+class TestMetricRuleSentences:
+    def test_sentences_state_the_threshold(self):
+        selected = metrics(FIXTURES_DIR).in_folder("**/metrics_project")
+
+        assert (
+            selected.lcom().lcom96b().should_be_below_or_equal(0.8)._describe().sentence
+            == "classes in folder '**/metrics_project' should have LCOM96b at most 0.8"
+        )
+        assert (
+            selected.distance()
+            .distance_from_main_sequence()
+            .should_be_below(0.3)
+            ._describe()
+            .sentence
+            == "files should have distance from the main sequence below 0.3 "
+            "(distance metrics do not apply the filters '**/metrics_project')"
+        )
+        assert (
+            selected.distance().not_in_zone_of_pain()._describe().sentence
+            == "files should not be in the zone of pain "
+            "(distance metrics do not apply the filters '**/metrics_project')"
+        )
+        assert (
+            metrics(FIXTURES_DIR).distance().not_in_zone_of_pain()._describe().sentence
+            == "files should not be in the zone of pain"
+        )
+        assert (
+            metrics(FIXTURES_DIR)
+            .custom_metric("Size", "", lambda c: 1.0)
+            .should_satisfy(lambda value, c: True)
+            ._describe()
+            .sentence
+            == "classes should satisfy the custom assertion on Size"
+        )

@@ -220,10 +220,15 @@ options = CheckOptions(
     allow_empty_tests=True,  # Don't fail when no files match
     clear_cache=True,        # Clear the graph cache
     ignore_type_checking_imports=True,  # Ignore imports inside if TYPE_CHECKING
+    extended_dependencies=True,  # Also find dependencies the default analysis misses
 )
 
 violations = rule.check(options)
 ```
+
+`extended_dependencies` is off by default. It finds more dependencies (see
+[Extended dependencies](#extended-dependencies)), so rules that pass without it
+can fail with it.
 
 ### Excluding Files With `.archignore`
 
@@ -257,7 +262,8 @@ the resulting rules in your normal test suite:
       "name": "controllers must not use services directly",
       "type": "forbidden_dependency",
       "source": "**/controllers/**",
-      "target": "**/services/**"
+      "target": "**/services/**",
+      "because": "controllers delegate to the application layer"
     },
     {
       "name": "source files have no cycles",
@@ -276,8 +282,9 @@ def test_configured_architecture_rules():
 ```
 
 Supported rule types are `no_cycles`, `forbidden_dependency`, and
-`forbidden_external_dependency`. The fluent Python API remains the primary and
-most flexible interface.
+`forbidden_external_dependency`. Every rule may set `because`, the reason the
+rule exists, which failures print like [`.because(...)`](#explaining-rules-with-because).
+The fluent Python API remains the primary and most flexible interface.
 
 ### Explaining Rules With `.because(...)`
 
@@ -296,7 +303,9 @@ rule = (
 assert_passes(rule)
 ```
 
-When the rule fails, the rationale is included in the assertion message.
+When the rule fails, the rationale is printed as `Because:` right under the rule,
+before the violations. Layered architectures (`project_layers`) and configured
+rules (`rules_from_config`) accept `.because(...)` as well.
 
 ## 🐹 Use Cases
 
@@ -331,6 +340,11 @@ def test_services_cycle_free():
     rule = project_files("src/").in_folder("**/services/**").should().have_no_cycles()
     assert_passes(rule)
 ```
+
+A failing cycle rule lists the shortest cycle through each file that is part of
+a cycle, with the import behind every step. A few imports of a package
+`__init__.py` can create hundreds of overlapping cycles, so not every possible
+cycle is listed. Fix the listed ones and run the rule again.
 
 ### Layer Dependencies
 
@@ -409,7 +423,40 @@ def test_type_only_dependencies_do_not_count_as_runtime_coupling():
 
 ### Dynamic Imports and Ignore Directives
 
-ArchUnitPython detects string-based dynamic imports such as `importlib.import_module("my_app.adapters.sql")` and `__import__("my_app.adapters.sql")`. For known migration shims, you can suppress one import edge locally:
+ArchUnitPython detects string-based dynamic imports such as `importlib.import_module("my_app.adapters.sql")` and `__import__("my_app.adapters.sql")`.
+
+#### Extended dependencies
+
+With `CheckOptions(extended_dependencies=True)`, ArchUnitPython also finds
+dependencies that the default analysis does not see. The option is off by
+default because rules that pass without it can fail with it:
+
+- More dynamic imports whose module name is a string literal:
+  `importlib.import_module` also aliased, with `name=`, and with relative names
+  and a `package`; `__import__` also via `builtins` or `importlib`, with
+  `fromlist` and `level`; `runpy.run_module(...)` and `pkgutil.resolve_name(...)`.
+- Attribute chains through imported names, such as
+  `my_app.adapters.sql.connect()` after `import my_app`.
+- `from my_app.adapters import sql, connect` resolved name by name: a name that
+  is a submodule or subpackage (`sql`) is a dependency on that module only, like
+  `import my_app.adapters.sql`; any other name (`connect`, or `*`) is a
+  dependency on the package's `__init__.py`. Without the option, the statement
+  is a dependency on `my_app/adapters/__init__.py` (for packages without one, see
+  [Namespace Packages](#namespace-packages)).
+
+```python
+assert_passes(rule, CheckOptions(extended_dependencies=True))
+```
+
+Invisible to the analysis either way: module names built at runtime (f-strings,
+variables), lookups in `sys.modules`, modules loaded from a file path
+(`importlib.util.spec_from_file_location`, `runpy.run_path`), lazy module
+attributes (PEP 562 `__getattr__`), `exec`/`eval`, the parent packages'
+`__init__.py` files that Python runs before importing a submodule, and files
+that do not parse with the Python version running the tests or that start with a
+UTF-8 byte order mark (they are skipped).
+
+For known migration shims, you can suppress one import edge locally:
 
 ```python
 from my_app.adapters.sql import Repository  # archunit: ignore
@@ -596,6 +643,10 @@ def test_no_forbidden_dependency():
     )
     assert_passes(rule)
 ```
+
+`(**)` in a `defined_by` pattern, or the first capture group of a
+`defined_by_regex` regex, names the slice of a file. A pattern or regex without
+one puts no file in a slice, so the rule checks nothing.
 
 ### Dependency Graph Reports
 
@@ -943,7 +994,7 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
 | **External dependency rules** | ✅ `depend_on_external_modules()` | ⚠️ Internal module focus | ⚠️ Import contract focus | ⚠️ Internal import focus |
 | **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
-| **Dynamic import detection** | ✅ `importlib` + `__import__` string calls | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |
+| **Dynamic import detection** | ✅ `importlib` + `__import__` string calls (more with `extended_dependencies`) | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |
 | **Inline ignore directives** | ✅ `# archunit: ignore` | ✅ Supported | ⚠️ Config-based ignores | ⚠️ Rule/exclusion based |
 | **Naming convention checks** | ✅ Files and paths | ❌ No | ❌ No | ⚠️ Module-name oriented |
 | **Code metrics** | ✅ Counts, LCOM, distance metrics | ❌ No | ❌ No | ❌ No |
@@ -962,20 +1013,52 @@ The most important differences:
 
 ## 📢 Informative Error Messages
 
-When tests fail, you get helpful output with file paths and violation details:
-
-Interactive terminals also highlight the failure summary, numbered headings,
-paths, metric values, and rule rationale. Output stays plain when redirected,
-when `CI=true`, or when `NO_COLOR` is set (even to an empty value).
+When a rule fails, the message states the rule with its patterns as written,
+the reason given with `.because(...)`, and every offending import as
+`path:line:column`, so you, your editor or a coding agent can jump straight to it:
 
 ```
 Found 2 architecture violation(s):
 
-  1. File dependency violation
-     'src/api/bad_shortcut.py' depends on 'src/retrieval/vector_store.py'
+Rule: files in folder '**/api' should not depend on files in folder '**/retrieval'
+Because: the API reaches retrieval only through services
+Compiled: '**/api' = /(?s:.*/api)\Z/
+          '**/retrieval' = /(?s:.*/retrieval)\Z/
 
+  1. File dependency violation
+     src/api/bad_shortcut.py:3:1 -> src/retrieval/vector_store.py   from src.retrieval.vector_store import search
   2. File dependency violation
-     'src/api/bad_shortcut.py' depends on 'src/retrieval/embedder.py'
+     src/api/bad_shortcut.py:9:5 -> src/retrieval/embedder.py   from src.retrieval.embedder import embed
+
+Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
+```
+
+Each violation starts with its kind, followed by one line per offending import
+(for metrics, the measured value).
+`Compiled:` shows the regular expression each glob was compiled to (it varies
+slightly between Python versions). As before, a naming rule (`have_name`,
+`be_in_folder`, `be_in_path`) that selects no file and a cycle rule whose files
+do not depend on each other fail as an "Empty test" instead of passing silently;
+the message says which of the two it is.
+
+Colors are for terminals only. `NO_COLOR` set to a non-empty value turns them
+off; `FORCE_COLOR` turns them on (`FORCE_COLOR=0` or `false` turns them off);
+`CI=true` and `TERM=dumb` turn them off; otherwise output is colored when
+standard output is a terminal. pytest captures output, so its failure messages
+are plain unless you set `FORCE_COLOR=1`.
+
+## 🤖 Architecture Tests and Coding Agents
+
+When an architecture test fails, a coding agent gets the failure as test
+feedback, like any other failing test: the rule, the reason, and the exact
+location of every offending import. Give rules a reason with `.because(...)`;
+it is printed with every failure. To tell agents about the rules before they
+write code, add a note to your project's `AGENTS.md` (or `CLAUDE.md`, ...):
+
+```markdown
+## Architecture rules
+- Architecture tests (ArchUnitPython) in `tests/test_architecture.py` record deliberate design decisions, such as which packages may depend on which. They run with the normal test suite (`pytest`).
+- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
 ```
 
 ## 📝 Debug Logging & Configuration
@@ -1061,9 +1144,14 @@ text = format_violations(violations, color=False)  # Stable plain text for artif
 assert_passes(rule, options, color=False)         # Plain assertion failure
 ```
 
-Pass `color=True` to explicitly request ANSI styling; `NO_COLOR` always wins.
-The numbered report, rationale, and details remain available at every log level,
-including when logging is disabled. Existing plain-text report wording is retained.
+Pass `color=True` to explicitly request ANSI styling; a non-empty `NO_COLOR`
+always wins. The numbered report, rationale, and details remain available at
+every log level, including when logging is disabled. Each violation still starts
+with its kind (such as `File dependency violation`); for dependency rules, the
+lines below it changed to one `path:line:column -> target   import` line per
+offending import.
+`assert_passes` also prints the rule itself (`Rule:` and `Compiled:`) above the
+violations.
 
 ### CI Pipeline Integration
 

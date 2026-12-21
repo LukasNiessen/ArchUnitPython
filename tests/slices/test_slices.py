@@ -3,6 +3,8 @@
 import os
 import re
 
+import pytest
+
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
 from archunitpython.common.extraction.graph import Edge
 from archunitpython.common.projection.types import ProjectedEdge
@@ -14,6 +16,7 @@ from archunitpython.slices.assertion.admissible_edges import (
 )
 from archunitpython.slices.fluentapi.slices import project_slices
 from archunitpython.slices.projection.slicing_projections import (
+    compile_slice_pattern,
     identity,
     slice_by_file_suffix,
     slice_by_pattern,
@@ -291,3 +294,74 @@ class TestSlicesFluentAPI:
         assert len(edge_violations) == 1
         assert edge_violations[0].projected_edge.source_label == "services"
         assert edge_violations[0].projected_edge.target_label == "models"
+
+    def test_slice_definition_matching_no_file_passes_as_before(self):
+        rules = [
+            project_slices(FIXTURES_DIR)
+            .defined_by("nowhere/(**)/")
+            .should_not()
+            .contain_dependency("a", "b"),
+            project_slices(FIXTURES_DIR)
+            .defined_by_regex(re.compile(r"/nowhere/([^/]+)/"))
+            .should()
+            .adhere_to_diagram("@startuml\n@enduml\n"),
+        ]
+
+        for rule in rules:
+            assert rule.check() == []
+
+    @pytest.mark.parametrize("pattern", ["**/", "sample_project/*/*.py", "sample_project/"])
+    def test_slice_pattern_without_a_group_names_no_slice_as_before(self, pattern):
+        rule = (
+            project_slices(FIXTURES_DIR)
+            .defined_by(pattern)
+            .should_not()
+            .contain_dependency("controllers", "services")
+        )
+
+        assert rule.check() == []
+
+    def test_slice_regex_without_a_group_names_no_slice_as_before(self):
+        rule = (
+            project_slices(FIXTURES_DIR)
+            .defined_by_regex(re.compile(r"/sample_project/[^/]+/"))
+            .should_not()
+            .contain_dependency("controllers", "services")
+        )
+
+        assert rule.check() == []
+
+    def test_rule_sentences(self):
+        puml_path = os.path.join(FIXTURES_DIR, "architecture.puml")
+        positive = (
+            project_slices(FIXTURES_DIR)
+            .defined_by("sample_project/(**)/")
+            .should()
+            .ignoring_orphan_slices()
+            .adhere_to_diagram_in_file(puml_path)
+        )
+        negative = (
+            project_slices(FIXTURES_DIR)
+            .defined_by_regex(re.compile(r"/([^/]+)/[^/]+\.py$"))
+            .should_not()
+            .contain_dependency("models", "controllers")
+        )
+
+        assert positive._describe().sentence == (
+            "slices defined by 'sample_project/(**)/' should adhere to diagram "
+            "'tests/fixtures/sample_project/architecture.puml', ignoring orphan slices"
+        )
+        assert positive._describe().compiled == (
+            ("sample_project/(**)/", "sample_project/([^/]+)/"),
+        )
+        assert negative._describe().sentence == (
+            r"slices defined by //([^/]+)/[^/]+\.py$/ should not contain a dependency "
+            "from 'models' to 'controllers'"
+        )
+        assert negative._describe().compiled == ()
+
+
+class TestCompileSlicePattern:
+    def test_compiles_placeholders(self):
+        assert compile_slice_pattern("src/(**)/").pattern == "src/([^/]+)/"
+        assert compile_slice_pattern("src/**/(**)/*.py").pattern == r"src/.*/([^/]+)/[^/]*\.py"

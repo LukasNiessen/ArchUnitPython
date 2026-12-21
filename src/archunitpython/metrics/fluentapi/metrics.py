@@ -13,6 +13,13 @@ from typing import Any, Callable
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
+from archunitpython.common.fluentapi.rule_description import (
+    RuleDescription,
+    compiled_globs,
+    describe_selection,
+    describe_threshold,
+    written_patterns,
+)
 from archunitpython.common.logging.inspection import debug, debug_enabled
 from archunitpython.common.pattern_matching import matches_pattern_classname
 from archunitpython.common.regex_factory import RegexFactory
@@ -124,6 +131,28 @@ def _get_filtered_classes(project_path: str | None, filters: list[Filter]) -> li
     ]
 
 
+def _describe_metric(noun: str, filters: list[Filter], expectation: str) -> RuleDescription:
+    return RuleDescription(
+        f"{describe_selection(noun, filters)} should {expectation}",
+        compiled_globs(filters),
+    )
+
+
+def _describe_distance_metric(filters: list[Filter], expectation: str) -> RuleDescription:
+    """Describe a distance metric rule, which checks every file: it does not apply filters."""
+    sentence = f"files should {expectation}"
+    if filters:
+        sentence += f" (distance metrics do not apply the filters {written_patterns(filters)})"
+    return RuleDescription(sentence)
+
+
+_DISTANCE_METRIC_NAMES = {
+    "abstractness": "abstractness",
+    "instability": "instability",
+    "distance": "distance from the main sequence",
+}
+
+
 # --- Count Metrics ---
 
 
@@ -203,6 +232,10 @@ class ClassMetricCondition(RuleRationaleMixin):
         self._threshold = threshold
         self._comparison = comparison
 
+    def _describe(self) -> RuleDescription:
+        threshold = describe_threshold(self._comparison, self._threshold)
+        return _describe_metric("classes", self._filters, f"have {self._metric.name} {threshold}")
+
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         classes = _get_filtered_classes(self._project_path, self._filters)
@@ -270,6 +303,10 @@ class FileMetricCondition(RuleRationaleMixin):
         self._metric = metric
         self._threshold = threshold
         self._comparison: MetricComparison = comparison
+
+    def _describe(self) -> RuleDescription:
+        threshold = describe_threshold(self._comparison, self._threshold)
+        return _describe_metric("files", self._filters, f"have {self._metric.name} {threshold}")
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
@@ -413,6 +450,11 @@ class DistanceCondition(RuleRationaleMixin):
         self._threshold = threshold
         self._comparison: MetricComparison = comparison
 
+    def _describe(self) -> RuleDescription:
+        metric = _DISTANCE_METRIC_NAMES.get(self._metric_attr, self._metric_attr)
+        threshold = describe_threshold(self._comparison, self._threshold)
+        return _describe_distance_metric(self._filters, f"have {metric} {threshold}")
+
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         files = extract_enhanced_class_info(self._project_path)
@@ -452,6 +494,9 @@ class ZoneCondition(RuleRationaleMixin):
         self._project_path = project_path
         self._filters = filters
         self._zone_type = zone_type
+
+    def _describe(self) -> RuleDescription:
+        return _describe_distance_metric(self._filters, f"not be in the zone of {self._zone_type}")
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
@@ -547,6 +592,10 @@ class CustomMetricCondition(RuleRationaleMixin):
         self._threshold = threshold
         self._comparison = comparison
 
+    def _describe(self) -> RuleDescription:
+        threshold = describe_threshold(self._comparison, self._threshold)
+        return _describe_metric("classes", self._filters, f"have {self._name} {threshold}")
+
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         classes = _get_filtered_classes(self._project_path, self._filters)
@@ -586,6 +635,11 @@ class CustomAssertionCondition(RuleRationaleMixin):
         self._name = name
         self._calculation = calculation
         self._assertion = assertion
+
+    def _describe(self) -> RuleDescription:
+        return _describe_metric(
+            "classes", self._filters, f"satisfy the custom assertion on {self._name}"
+        )
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:

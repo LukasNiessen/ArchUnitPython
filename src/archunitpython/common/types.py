@@ -28,3 +28,5 @@ class Filter:
     regexp: re.Pattern[str]
     options: PatternMatchingOptions
     search_regexp: re.Pattern[str] | None = field(default=None, compare=False, repr=False)
+    source: Pattern | None = field(default=None, compare=False, repr=False)
+    """The pattern as the user wrote it. Used only to describe rules, never to match."""

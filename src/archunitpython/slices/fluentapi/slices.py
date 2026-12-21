@@ -16,6 +16,7 @@ from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
+from archunitpython.common.fluentapi.rule_description import RuleDescription, display_path
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.projection.types import MapFunction
 from archunitpython.slices.assertion.admissible_edges import (
@@ -24,6 +25,7 @@ from archunitpython.slices.assertion.admissible_edges import (
     gather_violations,
 )
 from archunitpython.slices.projection.slicing_projections import (
+    compile_slice_pattern,
     slice_by_pattern,
     slice_by_regex,
 )
@@ -113,7 +115,14 @@ class PositiveConditionBuilder:
         """Assert that slices adhere to a diagram loaded from a file."""
         with open(file_path, "r", encoding="utf-8") as f:
             puml_content = f.read()
-        return self.adhere_to_diagram(puml_content)
+        return PositiveSliceCondition(
+            self._project_path,
+            self._pattern,
+            self._regex,
+            puml_content,
+            self._coherence_options,
+            diagram_path=file_path,
+        )
 
 
 class NegativeConditionBuilder:
@@ -141,6 +150,19 @@ class NegativeConditionBuilder:
         )
 
 
+def _describe_slices(
+    pattern: str | None,
+    regex: re.Pattern[str] | None,
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Return how slices are defined, and the compiled slice pattern if any."""
+    if pattern:
+        compiled = compile_slice_pattern(pattern).pattern
+        return f"slices defined by '{pattern}'", ((pattern, compiled),)
+    if regex is not None:
+        return f"slices defined by /{regex.pattern}/", ()
+    return "slices", ()
+
+
 class PositiveSliceCondition(RuleRationaleMixin):
     """Checkable that verifies slices adhere to a diagram."""
 
@@ -151,12 +173,27 @@ class PositiveSliceCondition(RuleRationaleMixin):
         regex: re.Pattern[str] | None,
         puml_content: str,
         coherence_options: CoherenceOptions,
+        *,
+        diagram_path: str | None = None,
     ) -> None:
         self._project_path = project_path
         self._pattern = pattern
         self._regex = regex
         self._puml_content = puml_content
         self._coherence_options = coherence_options
+        self._diagram_path = diagram_path
+
+    def _describe(self) -> RuleDescription:
+        slices, compiled = _describe_slices(self._pattern, self._regex)
+        diagram = (
+            f"diagram '{display_path(self._diagram_path)}'"
+            if self._diagram_path is not None
+            else "the given diagram"
+        )
+        ignoring = (
+            ", ignoring orphan slices" if self._coherence_options.ignore_orphan_slices else ""
+        )
+        return RuleDescription(f"{slices} should adhere to {diagram}{ignoring}", compiled)
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
@@ -194,6 +231,13 @@ class NegativeSliceCondition(RuleRationaleMixin):
         self._regex = regex
         self._source = source
         self._target = target
+
+    def _describe(self) -> RuleDescription:
+        slices, compiled = _describe_slices(self._pattern, self._regex)
+        return RuleDescription(
+            f"{slices} should not contain a dependency from '{self._source}' to '{self._target}'",
+            compiled,
+        )
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:

@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.error.errors import UserError
-from archunitpython.common.fluentapi.checkable import Checkable, CheckOptions
-from archunitpython.files.fluentapi.files import project_files
+from archunitpython.common.fluentapi.checkable import (
+    Checkable,
+    CheckOptions,
+    RuleRationaleMixin,
+)
+from archunitpython.common.fluentapi.rule_description import RuleDescription
+from archunitpython.files.fluentapi.files import (
+    CycleFreeFileCondition,
+    DependOnExternalModuleCondition,
+    DependOnFileCondition,
+    project_files,
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +35,34 @@ class ConfiguredRule:
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         """Run the configured rule."""
         return self.rule.check(options)
+
+    def because(self, reason: str) -> ConfiguredRule:
+        """Return a copy of this rule with a rationale, printed as ``Because:`` on failure.
+
+        Args:
+            reason: Why the rule exists. Surrounding whitespace is removed.
+
+        Returns:
+            A new configured rule; this one is unchanged.
+
+        Raises:
+            ValueError: If the reason is not a string or is empty after trimming.
+            TypeError: If the wrapped rule cannot carry a rationale.
+        """
+        if not isinstance(self.rule, RuleRationaleMixin):
+            raise TypeError(f"{type(self.rule).__name__} cannot carry a rationale.")
+        return replace(self, rule=copy.copy(self.rule).because(reason))
+
+    @property
+    def because_reason(self) -> str | None:
+        """Return the rationale of the wrapped rule, if any."""
+        reason = getattr(self.rule, "because_reason", None)
+        return reason if isinstance(reason, str) else None
+
+    def _describe(self) -> RuleDescription | None:
+        describe = getattr(self.rule, "_describe", None)
+        description = describe() if callable(describe) else None
+        return description if isinstance(description, RuleDescription) else None
 
 
 def rules_from_config(config_path: str) -> list[ConfiguredRule]:
@@ -60,7 +99,8 @@ def _build_rule(project_path: str, item: Any, index: int) -> ConfiguredRule:
 
     rule_type = _required_string(item, "type", index)
     name = _optional_string(item, "name") or f"{rule_type} rule #{index}"
-    rule: Checkable
+    because = item.get("because")
+    rule: CycleFreeFileCondition | DependOnFileCondition | DependOnExternalModuleCondition
     if rule_type == "no_cycles":
         subject = _optional_string(item, "subject")
         builder = project_files(project_path)
@@ -94,6 +134,10 @@ def _build_rule(project_path: str, item: Any, index: int) -> ConfiguredRule:
             "no_cycles, forbidden_dependency, forbidden_external_dependency."
         )
 
+    # Other keys are ignored, as "because" was before it had a meaning, so a value
+    # that is not a usable reason is ignored too rather than rejected.
+    if isinstance(because, str) and because.strip():
+        rule = rule.because(because)
     return ConfiguredRule(name=name, rule=rule)
 
 

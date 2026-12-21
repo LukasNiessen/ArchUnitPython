@@ -17,6 +17,12 @@ class CheckOptions:
     logging: LoggingOptions | None = None
     clear_cache: bool = False
     ignore_type_checking_imports: bool = False
+    extended_dependencies: bool = False
+    """Also find dependencies that the default analysis does not: more forms of dynamic
+    imports, attribute chains through imported packages (``app.db.query()`` after
+    ``import app``), and ``from package import module`` as a dependency on the module
+    rather than on the package's ``__init__.py``. Off by default, so that results stay
+    as in earlier versions."""
 
 
 T = TypeVar("T", bound="RuleRationaleMixin")
@@ -28,7 +34,21 @@ class RuleRationaleMixin:
     _because_reason: str | None = None
 
     def because(self: T, reason: str) -> T:
-        """Attach a rationale explaining why the rule exists."""
+        """Attach a rationale explaining why the rule exists.
+
+        The rationale is printed as ``Because:`` when the rule fails.
+
+        Args:
+            reason: Why the rule exists. Surrounding whitespace is removed.
+
+        Returns:
+            The same rule, so the chain can continue.
+
+        Raises:
+            ValueError: If the reason is not a string or is empty after trimming.
+        """
+        if not isinstance(reason, str):
+            raise ValueError(f"Rule rationale must be a string, got {type(reason).__name__}.")
         reason = reason.strip()
         if not reason:
             raise ValueError("Rule rationale must not be empty.")

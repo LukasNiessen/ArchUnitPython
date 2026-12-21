@@ -4,8 +4,13 @@ from __future__ import annotations
 
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph
-from archunitpython.common.fluentapi.checkable import CheckOptions
+from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
+from archunitpython.common.fluentapi.rule_description import (
+    RuleDescription,
+    compiled_globs,
+    describe_filter,
+)
 from archunitpython.common.projection.edge_projections import per_internal_edge
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.regex_factory import RegexFactory
@@ -24,7 +29,7 @@ def project_layers(project_path: str | None = None) -> "LayeredArchitecture":
 layers = project_layers
 
 
-class LayeredArchitecture:
+class LayeredArchitecture(RuleRationaleMixin):
     """Builder and checkable for named layer dependency policies."""
 
     def __init__(self, project_path: str | None = None) -> None:
@@ -42,6 +47,49 @@ class LayeredArchitecture:
         """Start defining dependency rules for a named layer."""
         self._layers.setdefault(name, [])
         return LayerDependencyRuleBuilder(self, name)
+
+    def _describe(self) -> RuleDescription:
+        mentioned: set[str] = set()
+
+        def mention(name: str) -> str:
+            if name in mentioned:
+                return f"layer '{name}'"
+            mentioned.add(name)
+            filters = self._layers.get(name, [])
+            if not filters:
+                # A layer without patterns has no files, so its policies check nothing.
+                return f"layer '{name}' (not defined)"
+            return f"layer '{name}' ({' or '.join(describe_filter(f) for f in filters)})"
+
+        policies: list[str] = []
+        for name in self._layer_names():
+            if name in self._allowed_dependencies:
+                targets = sorted(self._allowed_dependencies[name])
+                subject = mention(name)
+                allowed = " and ".join(mention(target) for target in targets)
+                policies.append(
+                    f"{subject} may only depend on {allowed}"
+                    if targets
+                    else f"{subject} may not depend on any other layer"
+                )
+            forbidden = sorted(self._forbidden_dependencies.get(name, ()))
+            if forbidden:
+                subject = mention(name)
+                targets_text = " or ".join(mention(target) for target in forbidden)
+                policies.append(f"{subject} may not depend on {targets_text}")
+        sentence = "; ".join(policies) or ", ".join(mention(name) for name in self._layer_names())
+        return RuleDescription(
+            sentence,
+            compiled_globs(f for name in self._layer_names() for f in self._layers.get(name, [])),
+        )
+
+    def _layer_names(self) -> list[str]:
+        """Return defined and referenced layers, in the order they first appear."""
+        names = dict.fromkeys(self._layers)
+        for policies in (self._allowed_dependencies, self._forbidden_dependencies):
+            for targets in policies.values():
+                names.update(dict.fromkeys(sorted(targets)))
+        return list(names)
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
