@@ -1,3 +1,11 @@
+# [1.9.0](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.8.1...v1.9.0) (2026-12-21)
+
+
+### Features
+
+* explain failing architecture rules to people and coding agents ([4636f00](https://github.com/LukasNiessen/ArchUnitPython/commit/4636f00aec288c27c365b5e546c1182f761e198d))
+* make the new dependency detection opt-in ([4fed229](https://github.com/LukasNiessen/ArchUnitPython/commit/4fed229ee2c8f422d30c4a2d762ab7ed8c26e570))
+
 ## [1.8.1](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.8.0...v1.8.1) (2026-10-06)
 
 
