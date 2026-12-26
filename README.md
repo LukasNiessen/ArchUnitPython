@@ -819,8 +819,13 @@ enforcement mechanism.
 We offer three targeting options for pattern matching across all modules:
 
 - **`with_name(pattern)`** - Pattern is checked against the filename (e.g. `service.py` from `src/services/service.py`)
-- **`in_path(pattern)`** - Pattern is checked against the full relative path (e.g. `src/services/service.py`)
+- **`in_path(pattern)`** - Pattern is checked against the file's path (e.g. `src/services/service.py`)
 - **`in_folder(pattern)`** - Pattern is checked against the path without filename (e.g. `src/services` from `src/services/service.py`)
+
+A glob that does not start with `/` matches the end of the path, beginning at a
+folder boundary: `services/*.py` and `src/services/*.py` both match
+`src/services/service.py`, but `ices/*.py` does not, and
+`with_name("service.py")` does not match `user_service.py`.
 
 For the metrics module there is an additional one:
 
@@ -851,8 +856,11 @@ import re
 #### Basic Wildcards
 
 - `*` - Matches any characters within a single path segment (except `/`)
-- `**` - Matches any characters across multiple path segments
-- `?` - Matches exactly one character
+- `**` - As a whole path segment, matches zero or more segments: `**/domain/**`
+  matches the files directly in any `domain` folder and those in its subfolders,
+  and `src/**/*.py` matches `src/app.py` as well as `src/a/b/app.py`
+- `?` - Matches exactly one character (except `/`)
+- `[abc]`, `[a-z]`, `[!abc]` - Match one character from, or not from, a set
 
 #### Common Glob Examples
 
@@ -865,7 +873,7 @@ import re
 # Folder patterns
 .in_folder("**/services")       # Any services folder at any depth
 .in_folder("src/services")      # Exact src/services folder
-.in_folder("**/test/**")        # Any folder containing test in path
+.in_folder("**/test/**")        # Any test folder and its subfolders
 
 # Path patterns
 .in_path("src/**/*.py")                # Python files anywhere under src
@@ -1022,8 +1030,8 @@ Found 2 architecture violation(s):
 
 Rule: files in folder '**/api' should not depend on files in folder '**/retrieval'
 Because: the API reaches retrieval only through services
-Compiled: '**/api' = /(?s:.*/api)\Z/
-          '**/retrieval' = /(?s:.*/retrieval)\Z/
+Compiled: '**/api' = /(?:^|/)(?:.*/)?api\Z/
+          '**/retrieval' = /(?:^|/)(?:.*/)?retrieval\Z/
 
   1. File dependency violation
      src/api/bad_shortcut.py:3:1 -> src/retrieval/vector_store.py   from src.retrieval.vector_store import search
@@ -1035,8 +1043,8 @@ Architecture rules record deliberate design decisions, so usually the right fix 
 
 Each violation starts with its kind, followed by one line per offending import
 (for metrics, the measured value).
-`Compiled:` shows the regular expression each glob was compiled to (it varies
-slightly between Python versions). As before, a naming rule (`have_name`,
+`Compiled:` shows the regular expression each glob was compiled to; it is
+searched in the absolute path, with `/` as separator. As before, a naming rule (`have_name`,
 `be_in_folder`, `be_in_path`) that selects no file and a cycle rule whose files
 do not depend on each other fail as an "Empty test" instead of passing silently;
 the message says which of the two it is.

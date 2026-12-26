@@ -1,7 +1,8 @@
 """Tests for pattern matching and regex factory."""
 
-import fnmatch
 import re
+
+import pytest
 
 from archunitpython.common.pattern_matching import (
     extract_filename,
@@ -57,37 +58,91 @@ class TestPathWithoutFilename:
         assert path_without_filename("a/b/c/d/e.py") == "a/b/c/d"
 
 
-class TestRegexFactory:
-    def test_leading_star_globs_keep_fnmatch_search_semantics(self):
-        patterns = ("*", "**", "**/api*", "***.py", "*?foo", "**/a*b", "*/x?")
-        paths = (
-            "",
-            "api",
-            "api/file.py",
-            "/api/file.py",
-            "src/api/file.py",
-            "src/application/file.py",
-            "src/a/x/b",
-            "src/a\nx/b",
-            "foo",
-            "xfoo",
-            "a/b",
-        )
-        for pattern in patterns:
-            original = re.compile(fnmatch.translate(pattern))
-            filter_ = RegexFactory.path_matcher(pattern)
-            optimized = filter_.search_regexp
-            assert optimized is not None
-            for path in paths:
-                assert bool(filter_.regexp.match(path)) == bool(original.match(path)), (
-                    pattern,
-                    path,
-                )
-                assert bool(optimized.search(path)) == bool(original.search(path)), (
-                    pattern,
-                    path,
-                )
+class TestGlobstar:
+    """Globs follow globstar semantics: ``**`` spans zero or more whole segments."""
 
+    @pytest.mark.parametrize(
+        ("pattern", "folder", "matches"),
+        [
+            # The README's quick-start pattern also selects files directly in the folder.
+            ("**/presentation/**", "/repo/src/app/presentation", True),
+            ("**/presentation/**", "/repo/src/app/presentation/views", True),
+            ("**/presentation/**", "/repo/src/app/presentation_old", False),
+            ("**/presentation/**", "/repo/src/app/legacy_presentation", False),
+            ("**/domain/**", "/repo/src/shop/domain", True),
+            ("**/domain/**", "/repo/src/shop/subdomain/models", False),
+            ("**/api", "/repo/src/api", True),
+            ("**/api", "/repo/src/myapi", False),
+            ("src/services", "/repo/src/services", True),
+            ("src/services", "/repo/mysrc/services", False),
+        ],
+    )
+    def test_folder_globs(self, pattern, folder, matches):
+        filter_ = RegexFactory.folder_matcher(pattern)
+        assert matches_pattern(f"{folder}/module.py", filter_) is matches
+
+    @pytest.mark.parametrize(
+        ("pattern", "path", "matches"),
+        [
+            ("src/app/api/**/*.py", "/repo/src/app/api/handler.py", True),
+            ("src/app/api/**/*.py", "/repo/src/app/api/v1/deep/handler.py", True),
+            ("src/app/api/**/*.py", "/repo/src/app/apis/handler.py", False),
+            ("src/*.py", "/repo/src/app.py", True),
+            ("src/*.py", "/repo/src/app/main.py", False),
+            ("src/**", "/repo/src/a/b.py", True),
+            ("src/**", "/repo/mysrc/a/b.py", False),
+            ("a/**/**/b.py", "/repo/a/b.py", True),
+            ("**/test_?.py", "/repo/tests/test_a.py", True),
+            ("**/test_?.py", "/repo/tests/test_ab.py", False),
+            ("/repo/src/**", "/repo/src/a.py", True),
+            ("/repo/src/**", "/other/repo/src/a.py", False),
+        ],
+    )
+    def test_path_globs(self, pattern, path, matches):
+        assert matches_pattern(path, RegexFactory.path_matcher(pattern)) is matches
+
+    @pytest.mark.parametrize(
+        ("pattern", "filename", "matches"),
+        [
+            ("service.py", "service.py", True),
+            ("service.py", "user_service.py", False),
+            ("*_service.py", "user_service.py", True),
+            ("test_*.py", "test_orders.py", True),
+            ("test_*.py", "my_test_orders.py", False),
+            ("[!_]*.py", "orders.py", True),
+            ("[!_]*.py", "_private.py", False),
+            ("[ab].py", "a.py", True),
+            ("[ab].py", "c.py", False),
+        ],
+    )
+    def test_filename_globs(self, pattern, filename, matches):
+        filter_ = RegexFactory.filename_matcher(pattern)
+        assert matches_pattern(f"/repo/src/{filename}", filter_) is matches
+
+    def test_no_wildcard_crosses_a_segment(self):
+        assert not matches_pattern("/repo/a/b", RegexFactory.path_matcher("a?b"))
+        assert not matches_pattern("/repo/a/b", RegexFactory.path_matcher("a*b"))
+        assert not matches_pattern("/repo/a/b", RegexFactory.path_matcher("a[!x]b"))
+
+    def test_class_name_globs_match_the_whole_name(self):
+        assert matches_pattern_classname("UserService", "", RegexFactory.classname_matcher("User*"))
+        assert not matches_pattern_classname(
+            "AdminUser", "", RegexFactory.classname_matcher("User*")
+        )
+        assert matches_pattern_classname(
+            "UserServiceImpl", "", RegexFactory.classname_matcher("*Service*")
+        )
+
+    def test_the_compiled_regex_is_the_same_on_every_python_version(self):
+        assert RegexFactory.folder_matcher("**/domain/**").regexp.pattern == (
+            r"(?:^|/)(?:.*/)?domain(?:/.*)?\Z"
+        )
+        assert RegexFactory.path_matcher("src/**/*.py").regexp.pattern == (
+            r"(?:^|/)src/(?:.*/)?[^/]*\.py\Z"
+        )
+
+
+class TestRegexFactory:
     def test_filename_matcher_glob(self):
         f = RegexFactory.filename_matcher("*.py")
         assert f.options.target == "filename"

@@ -76,6 +76,38 @@ class TestLayeredArchitecture:
         assert layer_violations[0].source_layer == "services"
         assert layer_violations[0].target_layer == "models"
 
+    def test_readme_folder_globs_put_files_directly_in_the_folder_into_the_layer(
+        self, tmp_path
+    ):
+        # '**/api/**' used to need a subfolder, so api/routes.py was in no layer.
+        for relative_path, content in {
+            "app/__init__.py": "",
+            "app/api/__init__.py": "",
+            "app/api/routes.py": "import app.infra.db\n",
+            "app/infra/__init__.py": "",
+            "app/infra/db.py": "",
+        }.items():
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+        violations = (
+            project_layers(str(tmp_path))
+            .layer("api")
+            .defined_by_folder("**/api/**")
+            .layer("infra")
+            .defined_by_folder("**/infra/**")
+            .where_layer("api")
+            .may_not_depend_on_layers("infra")
+            .check()
+        )
+
+        assert [
+            (v.source_layer, v.target_layer, os.path.basename(v.dependency.source_label))
+            for v in violations
+            if isinstance(v, LayerDependencyViolation)
+        ] == [("api", "infra", "routes.py")]
+
     def test_layer_violations_format_cleanly(self):
         violations = (
             _sample_layers()

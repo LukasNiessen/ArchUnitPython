@@ -72,6 +72,76 @@ class TestDependOnFiles:
         dep_violations = [v for v in violations if isinstance(v, ViolatingFileDependency)]
         assert len(dep_violations) > 0
 
+    def test_readme_folder_globs_select_files_directly_in_the_folder(self, tmp_path):
+        # '**/presentation/**' used to need a subfolder, so this README rule passed.
+        _write(
+            tmp_path,
+            {
+                "app/__init__.py": "",
+                "app/presentation/__init__.py": "",
+                "app/presentation/view.py": "import app.database.repository\n",
+                "app/database/__init__.py": "",
+                "app/database/repository.py": "",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path))
+            .in_folder("**/presentation/**")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/database/**")
+        )
+
+        violations = rule.check()
+
+        assert [
+            (
+                os.path.relpath(v.dependency.source_label, tmp_path),
+                os.path.relpath(v.dependency.target_label, tmp_path),
+            )
+            for v in violations
+            if isinstance(v, ViolatingFileDependency)
+        ] == [
+            (
+                os.path.join("app", "presentation", "view.py"),
+                os.path.join("app", "database", "repository.py"),
+            )
+        ]
+
+    def test_readme_path_glob_selects_files_at_any_depth(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "src/app/__init__.py": "",
+                "src/app/api/__init__.py": "",
+                "src/app/api/handler.py": "import app.infra.db\n",
+                "src/app/infra/__init__.py": "",
+                "src/app/infra/db.py": "",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path / "src"))
+            .in_path("src/app/api/**/*.py")
+            .should_not()
+            .depend_on_files()
+            .in_path("**/infra/*.py")
+        )
+
+        violations = rule.check()
+
+        assert [
+            os.path.basename(v.dependency.source_label)
+            for v in violations
+            if isinstance(v, ViolatingFileDependency)
+        ] == ["handler.py"]
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for relative_path, content in files.items():
+        path = root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
 
 class TestDependOnExternalModules:
     def setup_method(self):

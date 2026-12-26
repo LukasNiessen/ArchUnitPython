@@ -4,7 +4,6 @@ The goldens use the default analysis; those that need the extended dependencies
 (``CheckOptions(extended_dependencies=True)``) say so.
 """
 
-import fnmatch
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,24 +67,28 @@ def project(tmp_path, monkeypatch):
     clear_graph_cache()
 
 
-# Python 3.10's fnmatch names its groups with a global counter, so one glob compiles to
-# different group names (g1, g2, ...) on each call. Compare messages without those numbers.
-_GROUP_NUMBER = re.compile(r"\(\?P([<=])g\d+")
-
-
-def _without_group_numbers(text: str) -> str:
-    return _GROUP_NUMBER.sub(r"(?P\1g", text)
-
-
 def failure(rule, options=None) -> str:
     with pytest.raises(AssertionError) as raised:
         assert_passes(rule, options, color=False)
-    return _without_group_numbers(str(raised.value))
+    return str(raised.value)
+
+
+# The regex each glob of these tests compiles to; the same on every Python version.
+_COMPILED_GLOBS = {
+    "**/ui": r"(?:^|/)(?:.*/)?ui\Z",
+    "**/db": r"(?:^|/)(?:.*/)?db\Z",
+    "**/legacy": r"(?:^|/)(?:.*/)?legacy\Z",
+    "**/services": r"(?:^|/)(?:.*/)?services\Z",
+    "**/orders.py": r"(?:^|/)(?:.*/)?orders\.py\Z",
+    "**/uii/**": r"(?:^|/)(?:.*/)?uii(?:/.*)?\Z",
+    "*_view.py": r"(?:^|/)[^/]*_view\.py\Z",
+    "x*.py": r"(?:^|/)x[^/]*\.py\Z",
+}
 
 
 def glob(pattern: str) -> str:
-    """The regex a glob compiles to; it differs between Python versions."""
-    return _without_group_numbers(fnmatch.translate(pattern))
+    """The regex a glob compiles to."""
+    return _COMPILED_GLOBS[pattern]
 
 
 def test_file_dependency_golden():
