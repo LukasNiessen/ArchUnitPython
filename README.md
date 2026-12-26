@@ -410,6 +410,10 @@ and `from requests.adapters import HTTPAdapter`, but not `import grequests`.
 `*` stays within one dotted segment (`"requests*"` also matches
 `requests_toolbelt`), and a compiled regex is searched in the module name.
 
+`should().depend_on_external_modules().matching(...)` is an allow-list: files may
+use only the listed packages, and always the standard library. To keep code away
+from a standard library module, forbid it with `should_not()`.
+
 ### TYPE_CHECKING-aware Analysis
 
 ```python

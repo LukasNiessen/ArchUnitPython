@@ -17,7 +17,7 @@ from archunitpython.files.assertion.depend_on_external_modules import (
 )
 from archunitpython.files.assertion.depend_on_files import ViolatingFileDependency
 from archunitpython.files.fluentapi.files import project_files
-from archunitpython.testing.assertion import format_violations
+from archunitpython.testing.assertion import assert_passes, format_violations
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "fixtures", "sample_project"
@@ -188,20 +188,62 @@ class TestDependOnExternalModules:
             "typing",
         }
 
-    def test_positive_external_dependency_rule_acts_as_allowlist(self):
+    def test_positive_external_dependency_rule_acts_as_allowlist(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "app/__init__.py": "",
+                "app/client.py": "import requests\nimport httpx\nfrom requests import Session\n",
+            },
+        )
         rule = (
-            project_files(FIXTURES_DIR)
-            .in_folder("**/utils*")
+            project_files(str(tmp_path))
             .should()
             .depend_on_external_modules()
-            .matching("typing")
+            .matching("requests")
         )
         violations = rule.check()
         dep_violations = [v for v in violations if isinstance(v, ViolatingExternalModuleDependency)]
-        assert {v.dependency.target_label for v in dep_violations} == {
-            "json",
-            "os",
-        }
+        assert {v.dependency.target_label for v in dep_violations} == {"httpx"}
+
+    def test_an_allowlist_always_allows_the_standard_library(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "app/__init__.py": "",
+                "app/models.py": "from __future__ import annotations\n"
+                "import dataclasses\nimport os.path\nfrom typing import Any\n"
+                "import importlib\nimport tomllib\nimport distutils\nimport attrs\n",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path))
+            .should()
+            .depend_on_external_modules()
+            .matching("pydantic")
+        )
+        violations = rule.check()
+        assert [
+            v.dependency.target_label
+            for v in violations
+            if isinstance(v, ViolatingExternalModuleDependency)
+        ] == ["attrs"]
+        with pytest.raises(AssertionError) as failure:
+            assert_passes(rule, color=False)
+        assert (
+            "Rule: files should only depend on external modules matching 'pydantic' or the "
+            "standard library\n"
+        ) in str(failure.value)
+
+    def test_a_denylist_can_forbid_standard_library_modules(self, tmp_path):
+        _write(tmp_path, {"app/__init__.py": "", "app/shell.py": "import subprocess\n"})
+        rule = (
+            project_files(str(tmp_path))
+            .should_not()
+            .depend_on_external_modules()
+            .matching("subprocess")
+        )
+        assert [v.dependency.target_label for v in rule.check()] == ["subprocess"]
 
     def test_a_module_pattern_matches_submodules_but_not_other_names(self, tmp_path):
         _write(

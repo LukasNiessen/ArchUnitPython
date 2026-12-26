@@ -432,6 +432,8 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
     def _describe(self) -> RuleDescription:
         verb = "should not depend on" if self._is_negated else "should only depend on"
         modules = " or ".join(written_pattern(filter_) for filter_ in self._module_filters)
+        if not self._is_negated:
+            modules += " or the standard library"
         subjects = describe_selection("files", self._subject_filters)
         return RuleDescription(
             f"{subjects} {verb} external modules matching {modules}",
