@@ -9,6 +9,7 @@ import re
 import tokenize
 from dataclasses import dataclass, field
 
+from archunitpython.common.error.errors import UserError
 from archunitpython.common.extraction.graph import Edge, Graph, ImportKind, ImportLocation
 from archunitpython.common.extraction.source import UnparsableFileError, parse_source
 from archunitpython.common.fluentapi.checkable import CheckOptions
@@ -253,6 +254,27 @@ def extract_graph_for_sources(
     return result
 
 
+def analysed_files(project_path: str | None, *, options: CheckOptions | None = None) -> list[str]:
+    """Return the files that rules on a project analyse, normalized, without parsing them.
+
+    These are the ``.py`` files under the project path, without the default excludes
+    and the ``.archignore`` entries.
+    """
+    if project_path is None:
+        project_path = os.getcwd()
+    project_path = os.path.abspath(project_path)
+    excludes = _resolve_exclude_patterns(project_path, None)
+    ignore_type_checking_imports = bool(options and options.ignore_type_checking_imports)
+    extended_dependencies = bool(options and options.extended_dependencies)
+    cache_key = _build_cache_key(
+        project_path, excludes, ignore_type_checking_imports, extended_dependencies
+    )
+    session = _get_extraction_session(
+        cache_key, project_path, excludes, ignore_type_checking_imports, extended_dependencies
+    )
+    return [_normalize(path) for path in session.py_files]
+
+
 def _get_extraction_session(
     cache_key: GraphCacheKey,
     project_path: str,
@@ -487,9 +509,21 @@ def _normalize(path: str) -> str:
 
 
 def _find_python_files(root: str, exclude: list[str]) -> list[str]:
-    """Recursively find all .py files, excluding specified patterns."""
+    """Recursively find all .py files, excluding specified patterns.
+
+    Raises:
+        UserError: If the root is not a directory; a typo in the project path would
+            otherwise make every rule check nothing.
+    """
     py_files: list[str] = []
     root = os.path.abspath(root)
+    if not os.path.isdir(root):
+        problem = "is not a directory" if os.path.exists(root) else "does not exist"
+        raise UserError(
+            f"The project path {root!r} {problem}. Pass the directory that contains your "
+            f"top-level packages, absolute or relative to the working directory "
+            f"{os.getcwd()!r}."
+        )
     # Defaults can only match directory names, never a .py filename. Keep
     # checking user patterns against files, including .archignore entries.
     file_excludes = [pattern for pattern in exclude if pattern not in _DEFAULT_EXCLUDE]

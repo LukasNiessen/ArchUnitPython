@@ -24,14 +24,18 @@ class EmptyTestViolation(Violation):
         filters: The filters (or patterns) of the rule's selection.
         message: Short description of the empty test.
         is_negated: Whether the rule was negated.
-        noun: What the rule found none of, in singular: ``"file"``, or
+        noun: What the rule found none of, in singular: ``"file"``, ``"class"``, or
             ``"dependency between files"`` for a cycle rule.
+        role: What the selection is for in the rule, e.g. ``"the dependencies this
+            rule targets"``; None for the default, the files (or classes) the rule
+            checks.
     """
 
     filters: list[Any]
     message: str
     is_negated: bool = False
     noun: str = "file"
+    role: str | None = None
 
 
 @dataclass

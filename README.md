@@ -1062,10 +1062,18 @@ Architecture rules record deliberate design decisions, so usually the right fix 
 Each violation starts with its kind, followed by one line per offending import
 (for metrics, the measured value).
 `Compiled:` shows the regular expression each glob was compiled to; it is
-searched in the absolute path, with `/` as separator. As before, a naming rule (`have_name`,
-`be_in_folder`, `be_in_path`) that selects no file and a cycle rule whose files
-do not depend on each other fail as an "Empty test" instead of passing silently;
-the message says which of the two it is.
+searched in the absolute path, with `/` as separator.
+
+A pattern that matches nothing, usually a typo, fails the rule as an "Empty
+test" instead of letting it pass silently: the files a rule checks, the files a
+dependency rule targets, every pattern of a layer, the files of a slicing and the
+slices a rule names, and the classes or files a metric rule measures. A cycle
+rule whose files do not depend on each other is an empty test, too. The message
+says which selection is empty. Distance metrics, which do not apply filters, have
+no empty test. If an empty selection is intended, turn the check off with
+`CheckOptions(allow_empty_tests=True)`. A layer that a rule uses but no
+`.layer(...).defined_by...` defines, and a project path that does not exist,
+raise a `UserError`.
 
 Colors are for terminals only. `NO_COLOR` set to a non-empty value turns them
 off; `FORCE_COLOR` turns them on (`FORCE_COLOR=0` or `false` turns them off);

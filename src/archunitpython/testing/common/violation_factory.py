@@ -150,9 +150,9 @@ def _empty_test(violation: EmptyTestViolation) -> list[Line]:
 
     noun = violation.noun
     nouns = plural(noun)
+    role = violation.role or f"the {nouns} this rule checks"
     first = (
-        f"Empty test: no {noun} matches {selection} (the {nouns} this rule checks), "
-        "so it checks nothing."
+        f"Empty test: no {noun} matches {selection} ({role}), so it checks nothing."
         if selection is not None
         else f"Empty test: this rule found no {nouns} to check, so it checks nothing."
     )

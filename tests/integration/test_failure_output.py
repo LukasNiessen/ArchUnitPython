@@ -82,6 +82,8 @@ _COMPILED_GLOBS = {
     "**/services": r"(?:^|/)(?:.*/)?services\Z",
     "**/orders.py": r"(?:^|/)(?:.*/)?orders\.py\Z",
     "**/uii/**": r"(?:^|/)(?:.*/)?uii(?:/.*)?\Z",
+    "**/ui/**": r"(?:^|/)(?:.*/)?ui(?:/.*)?\Z",
+    "**/dbb/**": r"(?:^|/)(?:.*/)?dbb(?:/.*)?\Z",
     "*_view.py": r"(?:^|/)[^/]*_view\.py\Z",
     "x*.py": r"(?:^|/)x[^/]*\.py\Z",
 }
@@ -267,6 +269,8 @@ def test_custom_condition_golden():
 
 
 def test_layers_golden():
+    Path("app/legacy").mkdir()
+    Path("app/legacy/old.py").write_text("", encoding="utf-8")
     rule = (
         project_layers(".")
         .layer("ui")
@@ -450,16 +454,26 @@ def test_empty_cycle_test_golden_says_the_files_do_not_depend_on_each_other():
     )
 
 
-def test_rules_without_an_empty_test_pass_on_an_empty_selection_as_before():
+def test_empty_dependency_targets_golden():
     rule = (
         project_files(".")
-        .in_folder("**/uii/**")
+        .in_folder("**/ui/**")
         .should_not()
         .depend_on_files()
-        .in_folder("**/db/**")
+        .in_folder("**/dbb/**")
     )
 
-    assert_passes(rule)
+    assert failure(rule) == (
+        "Found 1 architecture violation(s):\n"
+        "\n"
+        "Rule: files in folder '**/ui/**' should not depend on files in folder '**/dbb/**'\n"
+        f"Compiled: '**/ui/**' = /{glob('**/ui/**')}/\n"
+        f"          '**/dbb/**' = /{glob('**/dbb/**')}/\n"
+        "\n"
+        "  1. Empty test: no file matches '**/dbb/**' (the dependencies this rule targets), "
+        "so it checks nothing.\n"
+        f"{EMPTY_TEST_GUIDANCE}"
+    )
 
 
 def test_regex_patterns_are_shown_as_written_and_not_compiled():

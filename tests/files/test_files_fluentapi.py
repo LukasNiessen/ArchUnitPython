@@ -504,10 +504,64 @@ class TestEmptyTestDetection:
             "negated custom",
         ],
     )
-    def test_other_rules_with_an_empty_subject_pass_as_before(self, rule_for):
+    def test_other_rules_report_an_empty_subject(self, rule_for):
+        from archunitpython.common.fluentapi.checkable import CheckOptions
+
         rule = rule_for(project_files(FIXTURES_DIR).in_folder("**/nonexistent*"))
 
-        assert rule.check() == []
+        violations = rule.check()
+        assert [type(v) for v in violations] == [EmptyTestViolation]
+        assert violations[0].role is None
+        assert "no file matches '**/nonexistent*' (the files this rule checks)" in (
+            format_violations(violations, color=False)
+        )
+        assert rule.check(CheckOptions(allow_empty_tests=True)) == []
+
+    @pytest.mark.parametrize(
+        "rule_for",
+        [
+            lambda files: files.should_not().depend_on_files().in_folder("**/modelz*"),
+            lambda files: files.should().depend_on_files().in_folder("**/modelz*"),
+        ],
+        ids=["depend on files", "only depend on files"],
+    )
+    def test_dependency_rules_report_dependency_targets_that_match_no_file(self, rule_for):
+        from archunitpython.common.assertion.empty_test import DEPENDENCY_TARGETS
+        from archunitpython.common.fluentapi.checkable import CheckOptions
+
+        rule = rule_for(project_files(FIXTURES_DIR).in_folder("**/controllers*"))
+
+        violations = rule.check()
+        assert [type(v) for v in violations] == [EmptyTestViolation]
+        assert violations[0].role == DEPENDENCY_TARGETS
+        assert (
+            "no file matches '**/modelz*' (the dependencies this rule targets), "
+            "so it checks nothing."
+        ) in format_violations(violations, color=False)
+        assert not [
+            v
+            for v in rule.check(CheckOptions(allow_empty_tests=True))
+            if isinstance(v, EmptyTestViolation)
+        ]
+
+    def test_typos_in_both_selections_are_both_reported(self):
+        rule = (
+            project_files(FIXTURES_DIR)
+            .in_folder("**/controlers*")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/modelz*")
+        )
+
+        assert [v.filters[0].source for v in rule.check()] == ["**/controlers*", "**/modelz*"]
+
+    def test_a_project_path_that_does_not_exist_is_an_error(self, tmp_path):
+        from archunitpython.common.error.errors import UserError
+
+        rule = project_files(str(tmp_path / "srcc")).should().have_no_cycles()
+
+        with pytest.raises(UserError, match="srcc' does not exist"):
+            rule.check()
 
     def test_cycle_rule_on_files_without_internal_imports_is_an_empty_test(self):
         from archunitpython.common.assertion.empty_test import DEPENDENCY_BETWEEN_FILES

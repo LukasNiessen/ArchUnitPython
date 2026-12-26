@@ -12,12 +12,17 @@ from __future__ import annotations
 
 from archunitpython.common.assertion.empty_test import (
     DEPENDENCY_BETWEEN_FILES,
+    DEPENDENCY_TARGETS,
     FILE,
     empty_selection,
 )
 from archunitpython.common.assertion.unparsable import unparsable_files
 from archunitpython.common.assertion.violation import Violation
-from archunitpython.common.extraction.extract_graph import extract_graph, extract_graph_for_sources
+from archunitpython.common.extraction.extract_graph import (
+    analysed_files,
+    extract_graph,
+    extract_graph_for_sources,
+)
 from archunitpython.common.extraction.graph import Graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
@@ -361,11 +366,12 @@ class CycleFreeFileCondition(RuleRationaleMixin):
 
         # Nothing to check if no matching file depends on another one; say which
         # it is: no file matches, or the files that match do not depend on each other.
-        if not edges:
+        # The dependencies of a file that does not parse are unknown: no empty test then.
+        if not edges and not unparsable:
             noun = DEPENDENCY_BETWEEN_FILES if _selected_files(graph, self._filters) else FILE
             empty = empty_selection(True, self._filters, options, noun=noun)
             if empty is not None:
-                return [*unparsable, empty]
+                return [empty]
 
         # One violation per distinct shortest cycle through a file. Every simple cycle
         # could mean thousands of overlapping cycles (and a search that does not end)
@@ -403,12 +409,36 @@ class DependOnFileCondition(RuleRationaleMixin):
         graph = extract_graph_for_sources(
             self._project_path, self._subject_filters, options=options
         )
-        edges = project_edges(graph, per_internal_edge())
+        unparsable = unparsable_files(
+            graph, lambda path: matches_all_patterns(path, self._subject_filters)
+        )
+        # A typo in either selection would make the rule check nothing.
+        files = analysed_files(self._project_path, options=options)
+        empty = [
+            violation
+            for violation in (
+                empty_selection(
+                    not any(matches_all_patterns(f, self._subject_filters) for f in files),
+                    self._subject_filters,
+                    options,
+                    is_negated=self._is_negated,
+                ),
+                empty_selection(
+                    not any(matches_all_patterns(f, self._object_filters) for f in files),
+                    self._object_filters,
+                    options,
+                    is_negated=self._is_negated,
+                    role=DEPENDENCY_TARGETS,
+                ),
+            )
+            if violation is not None
+        ]
+        if empty:
+            return [*unparsable, *empty]
 
+        edges = project_edges(graph, per_internal_edge())
         return [
-            *unparsable_files(
-                graph, lambda path: matches_all_patterns(path, self._subject_filters)
-            ),
+            *unparsable,
             *gather_depend_on_file_violations(
                 edges,
                 self._subject_filters,
@@ -452,6 +482,16 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        # An external module that no file imports is fine (a rule can keep a package
+        # out before anyone uses it), but a selection of no files checks nothing.
+        empty = empty_selection(
+            not _selected_files(graph, self._subject_filters),
+            self._subject_filters,
+            options,
+            is_negated=self._is_negated,
+        )
+        if empty is not None:
+            return [empty]
         edges = project_edges(graph, per_external_edge())
 
         return [
@@ -528,6 +568,14 @@ class CustomFileCheckableCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        empty = empty_selection(
+            not _selected_files(graph, self._filters),
+            self._filters,
+            options,
+            is_negated=self._is_negated,
+        )
+        if empty is not None:
+            return [empty]
         nodes = project_to_nodes(graph)
 
         return gather_custom_file_violations(
