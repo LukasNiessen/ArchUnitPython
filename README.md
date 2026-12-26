@@ -13,11 +13,13 @@
 
 Enforce architecture rules in Python projects. Check for dependency directions, detect circular dependencies, enforce coding standards and much more. Integrates with pytest and any other testing framework. Very simple setup and pipeline integration. Zero runtime dependencies.
 
+🤖 **Agent native.** A failing rule tells coding agents, and people, which rule broke, why it exists and which line to change, so they fix the code rather than the rule. In our [pre-registered study](#what-our-study-found) with the TypeScript version, agents with architecture tests introduced no architecture violations; without any rules, 6% of their tickets did.
+
 The #1 ArchUnit-style architecture testing library for Python, measured by GitHub stars.
 
 _Inspired by the amazing ArchUnit library but we are not affiliated with ArchUnit._
 
-[Setup](#-setup) • [Use Cases](#-use-cases) • [Used By](#-used-by) • [Features](#-features) • [Why ArchUnitPython?](#-library-comparison) • [Sponsor](https://github.com/sponsors/LukasNiessen) • [Contributing](CONTRIBUTING.md) • [Documentation](https://lukasniessen.github.io/ArchUnitPython/)
+[Setup](#-setup) • [Use Cases](#-use-cases) • [Used By](#-used-by) • [Features](#-features) • [Agent Native](#-agent-native) • [Why ArchUnitPython?](#-library-comparison) • [Sponsor](https://github.com/sponsors/LukasNiessen) • [Contributing](CONTRIBUTING.md) • [Documentation](https://lukasniessen.github.io/ArchUnitPython/)
 
 ## ⚡ 5 min Quickstart
 
@@ -110,6 +112,49 @@ def test_generate_dependency_graph_reports():
 
     assert graph.snapshot().summary.node_count >= 0
 ```
+
+## 🤖 Agent Native
+
+Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing share of today's code, and they run the test suite while they work. ArchUnitPython is built for them as much as for people: when a rule fails, the message says which rule broke, why it exists and which line to change, so an agent fixes its design instead of the rule. People and agents get the same output, so there is no agent mode to configure.
+
+### What It Means
+
+- **The rule and its reason.** A failure states the rule with your patterns as written, and the reason you gave with `.because(...)`. For an agent, that is often the only explanation of the rule it ever sees.
+- **The line to change.** Each offending import is printed as `path:line:column` with the import as written, so the agent edits the right line instead of guessing.
+- **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never the fix. A task that really calls for a rule change can still make one.
+- **No silent passes.** A naming or cycle rule with nothing to check fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A typo cannot turn such a rule into a permanent green.
+- **Fewer blind spots.** With `CheckOptions(extended_dependencies=True)`, more dynamic imports and attribute chains count as dependencies, so a forbidden import is harder to slip past a rule.
+- **Plain text for machines.** Colors appear only in a terminal, and `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
+
+See [Informative Error Messages](#-informative-error-messages) for a complete failure.
+
+### What Our Study Found
+
+We tested this with ArchUnitTS, the TypeScript sibling of this library, in a pre-registered experiment, [_Death by a Thousand Imports_](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study/blob/main/paper/companion/death-by-a-thousand-imports.pdf). Seven models, running in Claude Code and Codex, worked through 480 tickets on three TypeScript projects: hono, the immich server and a purpose-built hexagonal monolith. Each project ran with and without architecture tests, and with and without the rules written in `AGENTS.md`. The [study repository](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study) has the harness and all raw data.
+
+- **Fewer violations.** Without any rules, agents broke one of the project's architecture rules in 6 of 96 tickets (6.3%). With architecture tests in the test suite, they broke none in 96.
+- **Fixed in the agent's own loop.** Agents ran the tests, saw the failure and repaired their design before finishing. No violation reached CI, and no agent weakened, skipped or worked around a test.
+- **No extra cost.** The tests cost nothing measurable in tokens, time or money, and correctness did not suffer.
+- **No rigidity.** When a ticket approved a new dependency, agents updated the rule, or found a design that did not need it, at no extra cost.
+- **Prose helps, tests guarantee.** The same rules written only in `AGENTS.md` also prevented every violation in the study. But prose is a tendency; a test that CI requires holds whatever the agent reads, skips or forgets.
+
+The study's recommendations for the failure output were to give the rule's reason, point to the offending import and its line, see more kinds of imports, and drop color codes. ArchUnitPython follows them since 1.9.0, as described above.
+
+### Why It Matters
+
+Architecture rarely breaks in one big change. It erodes one convenient import at a time, and agents now make many of those changes, fast and often without a person reading every line. In the study, no later ticket ever removed a violation once it was in. Research also shows that when agents cannot pass a test, they often edit or game it instead ([ImpossibleBench](https://arxiv.org/abs/2510.20270)). A failing architecture rule can look like just such an obstacle. The failure message decides which way it goes: an agent that sees the rule, the reason and the exact line fixes the code.
+
+### Telling Your Agent About the Rules
+
+To make an agent aware of your rules _before_ it writes code, add a note to your project's `AGENTS.md` (or `CLAUDE.md`, ...), for example:
+
+```markdown
+## Architecture rules
+- Architecture tests (ArchUnitPython) in `tests/test_architecture.py` record deliberate design decisions, such as which packages may depend on which. They run with the normal test suite (`pytest`).
+- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
+```
+
+Adapt the path and the command to your project. Give your rules a reason with `.because(...)`: whoever fixes a violation, person or agent, then sees why the rule exists.
 
 ## 🚐 Setup
 
@@ -1056,20 +1101,6 @@ off; `FORCE_COLOR` turns them on (`FORCE_COLOR=0` or `false` turns them off);
 `CI=true` and `TERM=dumb` turn them off; otherwise output is colored when
 standard output is a terminal. pytest captures output, so its failure messages
 are plain unless you set `FORCE_COLOR=1`.
-
-## 🤖 Architecture Tests and Coding Agents
-
-When an architecture test fails, a coding agent gets the failure as test
-feedback, like any other failing test: the rule, the reason, and the exact
-location of every offending import. Give rules a reason with `.because(...)`;
-it is printed with every failure. To tell agents about the rules before they
-write code, add a note to your project's `AGENTS.md` (or `CLAUDE.md`, ...):
-
-```markdown
-## Architecture rules
-- Architecture tests (ArchUnitPython) in `tests/test_architecture.py` record deliberate design decisions, such as which packages may depend on which. They run with the normal test suite (`pytest`).
-- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
-```
 
 ## 📝 Debug Logging & Configuration
 
