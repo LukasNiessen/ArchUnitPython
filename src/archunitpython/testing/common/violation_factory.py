@@ -32,6 +32,9 @@ from archunitpython.files.assertion.depend_on_external_modules import (
 )
 from archunitpython.files.assertion.depend_on_files import ViolatingFileDependency
 from archunitpython.files.assertion.matching_files import ViolatingNode
+from archunitpython.files.assertion.transitive_dependencies import (
+    ViolatingTransitiveFileDependency,
+)
 from archunitpython.layers.assertion.layer_dependencies import LayerDependencyViolation
 from archunitpython.metrics.assertion.metric_thresholds import (
     FileCountViolation,
@@ -85,6 +88,12 @@ def _describe(violation: Violation) -> list[Line]:
         return [
             _kind("External module dependency violation"),
             *_projected_edges([violation.dependency]),
+        ]
+    if isinstance(violation, ViolatingTransitiveFileDependency):
+        # One line per import on the chain, from the checked file to the forbidden one.
+        return [
+            _kind("Transitive file dependency violation"),
+            *_projected_edges(violation.chain),
         ]
     if isinstance(violation, ViolatingCycle):
         return [_kind("Circular dependency detected"), *_projected_edges(violation.cycle)]

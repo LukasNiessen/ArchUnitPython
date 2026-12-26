@@ -1,0 +1,323 @@
+"""Tests for several source roots analysed as one project (monorepos, src layouts)."""
+
+from pathlib import Path
+
+import pytest
+
+from archunitpython import CheckOptions, project_files, project_layers, project_slices
+from archunitpython.common.error.errors import UserError
+from archunitpython.common.extraction.extract_graph import (
+    analysed_files,
+    clear_graph_cache,
+    extract_graph,
+    project_roots,
+)
+from archunitpython.files.assertion.cycle_free import ViolatingCycle
+from archunitpython.files.assertion.depend_on_external_modules import (
+    ViolatingExternalModuleDependency,
+)
+from archunitpython.files.assertion.depend_on_files import ViolatingFileDependency
+from archunitpython.layers.assertion.layer_dependencies import LayerDependencyViolation
+
+MONOREPO = {
+    "services/orders/src/orders/__init__.py": "",
+    "services/orders/src/orders/api.py": (
+        "from billing.invoices import create\nfrom shared.models import Money\n"
+    ),
+    "services/billing/src/billing/__init__.py": "",
+    "services/billing/src/billing/invoices.py": "from orders.api import x\n",
+    "libs/shared/src/shared/__init__.py": "",
+    "libs/shared/src/shared/models.py": "class Money: ...\n",
+}
+
+ROOTS = ["services/orders/src", "services/billing/src", "libs/shared/src"]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    clear_graph_cache()
+    yield
+    clear_graph_cache()
+
+
+def _write(root: Path, files: dict[str, str]) -> Path:
+    for relative_path, content in files.items():
+        path = root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return root
+
+
+def _roots(root: Path, relative_roots: list[str]) -> list[str]:
+    return [str(root / relative_root) for relative_root in relative_roots]
+
+
+def _relative(root: Path, path: str) -> str:
+    return path.removeprefix(str(root).replace("\\", "/") + "/")
+
+
+def _dependencies(root: Path, project_path) -> set[tuple[str, str, bool]]:
+    return {
+        (
+            _relative(root, edge.source),
+            edge.target if edge.external else _relative(root, edge.target),
+            edge.external,
+        )
+        for edge in extract_graph(project_path)
+        if edge.source != edge.target
+    }
+
+
+class TestGraphOverSeveralRoots:
+    def test_imports_between_roots_are_project_dependencies(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+
+        assert _dependencies(tmp_path, _roots(tmp_path, ROOTS)) == {
+            (
+                "services/orders/src/orders/api.py",
+                "services/billing/src/billing/invoices.py",
+                False,
+            ),
+            ("services/orders/src/orders/api.py", "libs/shared/src/shared/models.py", False),
+            (
+                "services/billing/src/billing/invoices.py",
+                "services/orders/src/orders/api.py",
+                False,
+            ),
+        }
+
+    def test_one_root_sees_the_other_roots_as_external(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+
+        assert _dependencies(tmp_path, str(tmp_path / "services/orders/src")) == {
+            ("services/orders/src/orders/api.py", "billing.invoices", True),
+            ("services/orders/src/orders/api.py", "shared.models", True),
+        }
+
+    def test_the_first_root_that_contains_a_module_wins(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "a/app.py": "import util\n",
+                "a/util.py": "",
+                "b/util.py": "",
+            },
+        )
+
+        assert _dependencies(tmp_path, _roots(tmp_path, ["a", "b"])) == {
+            ("a/app.py", "a/util.py", False)
+        }
+        assert _dependencies(tmp_path, _roots(tmp_path, ["b", "a"])) == {
+            ("a/app.py", "b/util.py", False)
+        }
+
+    def test_a_namespace_package_spans_roots(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "a/ns/one.py": "import ns.two\nfrom ns import two\n",
+                "b/ns/two.py": "",
+            },
+        )
+
+        assert _dependencies(tmp_path, _roots(tmp_path, ["a", "b"])) == {
+            ("a/ns/one.py", "b/ns/two.py", False)
+        }
+
+    def test_a_file_under_two_roots_is_analysed_once(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "src/shop/__init__.py": "",
+                "src/shop/api.py": "import shop.db\nimport db\n",
+                "src/shop/db.py": "",
+            },
+        )
+        roots = _roots(tmp_path, ["src", "src/shop"])
+
+        files = analysed_files(roots)
+        assert len(files) == len(set(files)) == 3
+        assert _dependencies(tmp_path, roots) == {("src/shop/api.py", "src/shop/db.py", False)}
+
+    def test_project_roots_are_absolute_ordered_and_unique(self, tmp_path):
+        a, b = tmp_path / "a", tmp_path / "b"
+
+        assert project_roots([a, str(b), str(a)]) == (str(a), str(b))
+        assert project_roots(("a", "b")) == (
+            str(Path.cwd() / "a"),
+            str(Path.cwd() / "b"),
+        )
+        assert project_roots(str(a)) == (str(a),)
+        assert project_roots(None) == (str(Path.cwd()),)
+
+    def test_each_root_reads_its_own_archignore(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "a/.archignore": "generated/\n",
+                "a/generated/x.py": "",
+                "a/app.py": "",
+                "b/generated/y.py": "",
+            },
+        )
+
+        assert sorted(
+            _relative(tmp_path, path) for path in analysed_files(_roots(tmp_path, ["a", "b"]))
+        ) == ["a/app.py", "b/generated/y.py"]
+
+    def test_the_cache_tells_projects_with_different_roots_apart(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+        orders = str(tmp_path / "services/orders/src")
+
+        alone = extract_graph(orders)
+        together = extract_graph(_roots(tmp_path, ROOTS))
+
+        assert all(edge.external for edge in alone if edge.source != edge.target)
+        assert not any(edge.external for edge in together if edge.source != edge.target)
+
+    def test_a_missing_root_raises_a_user_error(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+
+        with pytest.raises(UserError, match="libs/shraed/src' does not exist"):
+            extract_graph(_roots(tmp_path, ["services/orders/src", "libs/shraed/src"]))
+
+    def test_an_empty_list_of_roots_raises_a_user_error(self):
+        with pytest.raises(UserError, match="list of project paths is empty"):
+            project_files([]).should().have_no_cycles().check()
+
+
+class TestRootContainment:
+    """A module found next to the project root is outside the project."""
+
+    FILES = {
+        "src/shop/__init__.py": "",
+        "src/shop/api.py": "import shop.db\nimport shop_admin.cli\n",
+        "src/shop/db.py": "",
+        "src/shop_admin/__init__.py": "",
+        "src/shop_admin/cli.py": "",
+    }
+
+    def test_a_sibling_whose_name_starts_like_the_root_is_external(self, tmp_path):
+        _write(tmp_path, self.FILES)
+
+        assert _dependencies(tmp_path, str(tmp_path / "src/shop")) == {
+            ("src/shop/api.py", "src/shop/db.py", False),
+            ("src/shop/api.py", "shop_admin.cli", True),
+        }
+
+    def test_external_rules_see_the_sibling_by_module_name(self, tmp_path):
+        _write(tmp_path, self.FILES)
+
+        violations = (
+            project_files(str(tmp_path / "src/shop"))
+            .should_not()
+            .depend_on_external_modules()
+            .matching("shop_admin")
+            .check()
+        )
+
+        assert [type(v) for v in violations] == [ViolatingExternalModuleDependency]
+        assert violations[0].dependency.target_label == "shop_admin.cli"
+
+
+class TestRulesOverSeveralRoots:
+    def test_file_rule_catches_a_dependency_into_another_root(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+
+        violations = (
+            project_files(_roots(tmp_path, ROOTS))
+            .in_folder("**/orders/**")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/billing/**")
+            .check()
+        )
+
+        assert [type(v) for v in violations] == [ViolatingFileDependency]
+        dependency = violations[0].dependency
+        assert dependency.source_label.endswith("services/orders/src/orders/api.py")
+        assert dependency.target_label.endswith("services/billing/src/billing/invoices.py")
+
+    def test_cycle_rule_finds_a_cycle_across_roots(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+
+        violations = project_files(_roots(tmp_path, ROOTS)).should().have_no_cycles().check()
+
+        assert [type(v) for v in violations] == [ViolatingCycle]
+        files = {_relative(tmp_path, edge.source_label) for edge in violations[0].cycle}
+        assert files == {
+            "services/orders/src/orders/api.py",
+            "services/billing/src/billing/invoices.py",
+        }
+
+    def test_library_root_must_not_import_the_application(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "src/shop/__init__.py": "",
+                "src/shop/domain/__init__.py": "",
+                "src/shop/domain/order.py": "class Order: ...\n",
+                "libs/common/src/common/__init__.py": "",
+                "libs/common/src/common/clock.py": "import datetime\n",
+                "libs/common/src/common/uses_app.py": "from shop.domain.order import Order\n",
+            },
+        )
+
+        violations = (
+            project_files(_roots(tmp_path, ["src", "libs/common/src"]))
+            .in_folder("**/common/**")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/shop/**")
+            .check()
+        )
+
+        assert [
+            (
+                _relative(tmp_path, v.dependency.source_label),
+                _relative(tmp_path, v.dependency.target_label),
+            )
+            for v in violations
+        ] == [("libs/common/src/common/uses_app.py", "src/shop/domain/order.py")]
+
+    def test_layers_span_roots(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+
+        violations = (
+            project_layers(_roots(tmp_path, ROOTS))
+            .layer("orders")
+            .defined_by("**/orders/**")
+            .layer("billing")
+            .defined_by("**/billing/**")
+            .where_layer("orders")
+            .may_not_depend_on_layers("billing")
+            .check()
+        )
+
+        assert [type(v) for v in violations] == [LayerDependencyViolation]
+
+    def test_slices_span_roots(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+
+        violations = (
+            project_slices(_roots(tmp_path, ROOTS))
+            .defined_by("**/src/(**)/**")
+            .should_not()
+            .contain_dependency("orders", "shared")
+            .check()
+        )
+
+        assert len(violations) == 1
+
+    def test_typo_in_a_pattern_is_still_an_empty_test(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+        rule = (
+            project_files(_roots(tmp_path, ROOTS))
+            .in_folder("**/ordres/**")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/billing/**")
+        )
+
+        assert [type(v).__name__ for v in rule.check()] == ["EmptyTestViolation"]
+        assert rule.check(CheckOptions(allow_empty_tests=True)) == []

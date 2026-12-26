@@ -20,15 +20,20 @@ from archunitpython.common.pattern_matching import matches_any_pattern, matches_
 from archunitpython.common.projection.edge_projections import per_internal_edge
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.regex_factory import RegexFactory
-from archunitpython.common.types import Filter, Pattern
+from archunitpython.common.types import Filter, Pattern, ProjectPath
 from archunitpython.layers.assertion.layer_dependencies import (
     LayerDefinition,
     gather_layer_dependency_violations,
 )
 
 
-def project_layers(project_path: str | None = None) -> "LayeredArchitecture":
-    """Entry point for layer-level architecture rules."""
+def project_layers(project_path: ProjectPath = None) -> "LayeredArchitecture":
+    """Entry point for layer-level architecture rules.
+
+    Args:
+        project_path: Root directory of the project to analyze, or a list of
+            source roots to analyze as one project.
+    """
     return LayeredArchitecture(project_path)
 
 
@@ -38,7 +43,7 @@ layers = project_layers
 class LayeredArchitecture(RuleRationaleMixin):
     """Builder and checkable for named layer dependency policies."""
 
-    def __init__(self, project_path: str | None = None) -> None:
+    def __init__(self, project_path: ProjectPath = None) -> None:
         self._project_path = project_path
         self._layers: dict[str, list[Filter]] = {}
         self._allowed_dependencies: dict[str, set[str]] = {}

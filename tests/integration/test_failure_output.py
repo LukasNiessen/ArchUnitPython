@@ -134,6 +134,37 @@ def test_from_package_import_module_points_at_the_module():
         ) in failure(rule, options)
 
 
+def test_transitive_dependency_golden():
+    Path("app/services/report.py").write_text(
+        "from app.ui.orders import OrderView\n", encoding="utf-8"
+    )
+    rule = (
+        project_files(".")
+        .in_folder("**/services")
+        .should_not()
+        .transitively_depend_on_files()
+        .in_folder("**/db")
+        .because("services reach the database only through repositories")
+    )
+
+    assert failure(rule) == (
+        "Found 1 architecture violation(s):\n"
+        "\n"
+        "Rule: files in folder '**/services' should not transitively depend on files in "
+        "folder '**/db'\n"
+        "Because: services reach the database only through repositories\n"
+        f"Compiled: '**/services' = /{glob('**/services')}/\n"
+        f"          '**/db' = /{glob('**/db')}/\n"
+        "\n"
+        "  1. Transitive file dependency violation\n"
+        "     app/services/report.py:1:1 -> app/ui/orders.py   "
+        "from app.ui.orders import OrderView\n"
+        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db.db import query\n"
+        "\n"
+        f"{CLOSING_NOTE}"
+    )
+
+
 def test_cycle_golden():
     rule = project_files(".").should().have_no_cycles()
 

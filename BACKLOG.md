@@ -14,7 +14,7 @@ This backlog collects product and maintenance ideas from project research.
 - [x] Add an `.archignore` or similar file, modeled after `.gitignore`, for files that should never be analyzed.
 - [x] Add a `.because(...)` API so rules can carry user-facing rationale into failure messages and generated architecture documentation.
 - [x] Add configuration-file support for common rules, while keeping the fluent Python API as the primary interface.
-- Add support for monorepo and multi-package Python projects.
+- [x] Add support for monorepo and multi-package Python projects.
 
 ## P1 - Python Import Semantics
 
@@ -38,7 +38,7 @@ This backlog collects product and maintenance ideas from project research.
 - [x] Add first-class layered architecture helpers so common clean/hexagonal/layered rules require less boilerplate.
 - Add slice isolation helpers for bounded contexts and modular monoliths.
 - Add richer custom rule hooks for dependency edges, files, classes, and metrics.
-- Add transitive dependency checks, especially for "domain must not transitively reach infrastructure" style rules.
+- [x] Add transitive dependency checks, especially for "domain must not transitively reach infrastructure" style rules.
 - Add naming and placement conventions for classes/functions, not only files.
 
 ## P2 - Performance And Scale

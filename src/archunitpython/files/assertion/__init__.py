@@ -17,6 +17,10 @@ from archunitpython.files.assertion.matching_files import (
     ViolatingNode,
     gather_regex_matching_violations,
 )
+from archunitpython.files.assertion.transitive_dependencies import (
+    ViolatingTransitiveFileDependency,
+    gather_transitive_dependency_violations,
+)
 
 __all__ = [
     "CustomFileCondition",
@@ -26,9 +30,11 @@ __all__ = [
     "ViolatingFileDependency",
     "ViolatingExternalModuleDependency",
     "ViolatingNode",
+    "ViolatingTransitiveFileDependency",
     "gather_custom_file_violations",
     "gather_cycle_violations",
     "gather_depend_on_file_violations",
     "gather_depend_on_external_module_violations",
     "gather_regex_matching_violations",
+    "gather_transitive_dependency_violations",
 ]

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Union
 
 Pattern = Union[str, re.Pattern[str]]
 """A pattern can be a glob string or a compiled regex."""
+
+ProjectPath = Union[str, os.PathLike[str], Sequence[Union[str, os.PathLike[str]]], None]
+"""The project to analyse: its root folder, several source roots analysed as one
+project, or ``None`` for the working directory."""
 
 MatchTarget = Literal["filename", "path", "path-no-filename", "classname", "module"]
 """What a filter's pattern is matched against; ``module`` is a dotted module name."""
