@@ -394,6 +394,37 @@ def test_business_not_depend_on_presentation():
     assert_passes(rule)
 ```
 
+### Transitive Dependencies
+
+`depend_on_files()` checks direct imports. To keep code from reaching other code
+through any chain of imports, use `transitively_depend_on_files()`:
+
+```python
+def test_domain_never_reaches_infrastructure():
+    rule = (
+        project_files("src/")
+        .in_folder("**/domain/**")
+        .should_not()
+        .transitively_depend_on_files()
+        .in_folder("**/infra/**")
+    )
+    assert_passes(rule)
+```
+
+A violation shows the shortest chain, one line per import, so you can see where
+to cut it:
+
+```
+  1. Transitive file dependency violation
+     src/shop/domain/pricing.py:1:1 -> src/shop/shared/helpers.py   from shop.shared.helpers import fetch_rate
+     src/shop/shared/helpers.py:1:1 -> src/shop/infra/db.py   from shop.infra.db import Session
+```
+
+There is one chain for each checked file and each forbidden file it reaches. A
+chain ends at the first forbidden file on its way, and it starts at the last
+checked file on it: if `domain/a.py` imports `domain/b.py`, which reaches
+`infra/`, the violation is reported for `domain/b.py`.
+
 ### Named Layer Rules
 
 ```python
@@ -1042,6 +1073,7 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Circular dependency detection** | ✅ First-class | ✅ First-class | ⚠️ Contract/graph based | ⚠️ Import-rule based |
 | **File/folder dependency rules** | ✅ Glob + regex | ✅ Module config | ✅ Import contracts | ✅ Module rules |
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
+| **Transitive dependency rules** | ✅ `transitively_depend_on_files()`, with the chain | ❌ No | ✅ The default, with chains | ❌ No |
 | **Multiple source roots** | ✅ `project_files(["src", "libs/x/src"])` | ✅ `source_roots` | ✅ `root_packages` | ⚠️ One root per evaluable architecture |
 | **External dependency rules** | ✅ `depend_on_external_modules()` | ✅ Supported, plus declared-vs-used checks | ✅ Supported | ✅ Supported |
 | **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
@@ -1059,7 +1091,7 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 The most important differences:
 
 - **Test-native by design**: ArchUnitPython rules are just Python tests, so architecture decisions are reviewed, run, and debugged in the same workflow as the rest of your test suite.
-- **Broader rule surface**: dependency direction, cycles, layer policies, external modules, type-only imports, dynamic imports, naming, metrics, custom rules, and PlantUML validation live in one API.
+- **Broader rule surface**: dependency direction, transitive dependencies, cycles, layer policies, external modules, type-only imports, dynamic imports, naming, metrics, custom rules, and PlantUML validation live in one API.
 - **False-positive protection**: empty checks fail by default, which helps catch typos in file and folder patterns before they silently make your architecture tests meaningless.
 - **Quality beyond imports**: ArchUnitPython can enforce code metrics such as LCOM cohesion, field/method counts, abstractness, instability, and distance from the main sequence.
 

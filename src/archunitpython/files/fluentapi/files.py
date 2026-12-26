@@ -54,6 +54,9 @@ from archunitpython.files.assertion.depend_on_external_modules import (
 )
 from archunitpython.files.assertion.depend_on_files import gather_depend_on_file_violations
 from archunitpython.files.assertion.matching_files import gather_regex_matching_violations
+from archunitpython.files.assertion.transitive_dependencies import (
+    gather_transitive_dependency_violations,
+)
 
 
 def project_files(project_path: ProjectPath = None) -> "FileConditionBuilder":
@@ -203,6 +206,14 @@ class NegatedMatchPatternFileConditionBuilder:
         """Begin dependency assertion - files SHOULD NOT depend on ..."""
         return DependOnFileConditionBuilder(self._project_path, self._filters, is_negated=True)
 
+    def transitively_depend_on_files(self) -> "TransitiveDependOnFileConditionBuilder":
+        """Begin a transitive dependency assertion - files SHOULD NOT reach ...
+
+        A file reaches another one when it depends on it directly or through other
+        files. A violation shows the shortest chain of imports, one line per import.
+        """
+        return TransitiveDependOnFileConditionBuilder(self._project_path, self._filters)
+
     def depend_on_external_modules(
         self,
     ) -> "DependOnExternalModuleConditionBuilder":
@@ -284,6 +295,32 @@ class DependOnFileConditionBuilder:
             self._filters,
             list(self._object_filters),
             self._is_negated,
+        )
+
+
+class TransitiveDependOnFileConditionBuilder:
+    """Configure the files that files must not reach, directly or through other files."""
+
+    def __init__(self, project_path: ProjectPath, filters: list[Filter]) -> None:
+        self._project_path = project_path
+        self._filters = filters
+
+    def with_name(self, name: Pattern) -> "TransitiveDependOnFileCondition":
+        """Target files matching a name pattern."""
+        return TransitiveDependOnFileCondition(
+            self._project_path, self._filters, [RegexFactory.filename_matcher(name)]
+        )
+
+    def in_folder(self, folder: Pattern) -> "TransitiveDependOnFileCondition":
+        """Target files in a folder pattern."""
+        return TransitiveDependOnFileCondition(
+            self._project_path, self._filters, [RegexFactory.folder_matcher(folder)]
+        )
+
+    def in_path(self, path: Pattern) -> "TransitiveDependOnFileCondition":
+        """Target files matching a path pattern."""
+        return TransitiveDependOnFileCondition(
+            self._project_path, self._filters, [RegexFactory.path_matcher(path)]
         )
 
 
@@ -447,6 +484,76 @@ class DependOnFileCondition(RuleRationaleMixin):
                 self._is_negated,
             ),
         ]
+
+
+class TransitiveDependOnFileCondition(RuleRationaleMixin):
+    """Checkable that verifies files do not reach others, directly or through other files."""
+
+    def __init__(
+        self,
+        project_path: ProjectPath,
+        subject_filters: list[Filter],
+        object_filters: list[Filter],
+    ) -> None:
+        self._project_path = project_path
+        self._subject_filters = subject_filters
+        self._object_filters = object_filters
+
+    def _describe(self) -> RuleDescription:
+        subjects = describe_selection("files", self._subject_filters)
+        objects = describe_selection("files", self._object_filters)
+        return RuleDescription(
+            f"{subjects} should not transitively depend on {objects}",
+            compiled_globs([*self._subject_filters, *self._object_filters]),
+        )
+
+    def _is_subject(self, path: str) -> bool:
+        return matches_all_patterns(path, self._subject_filters)
+
+    def _is_object(self, path: str) -> bool:
+        return matches_all_patterns(path, self._object_filters)
+
+    @inspect_check
+    def check(self, options: CheckOptions | None = None) -> list[Violation]:
+        graph = extract_graph(self._project_path, options=options)
+        files = [edge.source for edge in graph if edge.source == edge.target]
+        subjects = [path for path in files if self._is_subject(path)]
+        unknown_files = frozenset(
+            edge.source
+            for edge in graph
+            if edge.parse_error is not None and edge.source == edge.target
+        )
+        # A typo in either selection would make the rule check nothing.
+        empty = [
+            violation
+            for violation in (
+                empty_selection(not subjects, self._subject_filters, options, is_negated=True),
+                empty_selection(
+                    not any(self._is_object(path) for path in files),
+                    self._object_filters,
+                    options,
+                    is_negated=True,
+                    role=DEPENDENCY_TARGETS,
+                ),
+            )
+            if violation is not None
+        ]
+        if empty:
+            unparsable = unparsable_files(
+                graph, lambda path: path in unknown_files and self._is_subject(path)
+            )
+            return [*unparsable, *empty]
+
+        search = gather_transitive_dependency_violations(
+            project_edges(graph, per_internal_edge()),
+            subjects,
+            self._is_subject,
+            self._is_object,
+            unknown_files,
+        )
+        # A file on the way whose dependencies are unknown could hide a chain.
+        unparsable = unparsable_files(graph, lambda path: path in search.unknown_files)
+        return [*unparsable, *search.violations]
 
 
 class DependOnExternalModuleCondition(RuleRationaleMixin):

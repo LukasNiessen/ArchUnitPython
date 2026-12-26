@@ -38,7 +38,7 @@ This backlog collects product and maintenance ideas from project research.
 - [x] Add first-class layered architecture helpers so common clean/hexagonal/layered rules require less boilerplate.
 - Add slice isolation helpers for bounded contexts and modular monoliths.
 - Add richer custom rule hooks for dependency edges, files, classes, and metrics.
-- Add transitive dependency checks, especially for "domain must not transitively reach infrastructure" style rules.
+- [x] Add transitive dependency checks, especially for "domain must not transitively reach infrastructure" style rules.
 - Add naming and placement conventions for classes/functions, not only files.
 
 ## P2 - Performance And Scale
