@@ -98,7 +98,9 @@ class _ExtractionSession:
     module_index: dict[str, str] | None = None
     """Dotted module name -> project file, built on first use (extended dependencies)."""
     directory_entries: dict[str, frozenset[str]] = field(default_factory=dict)
-    """Directory -> the names in it, listed on first use (extended dependencies)."""
+    """Directory -> the names in it, listed on first use."""
+    absolute_imports: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    """Absolute module name -> (resolved path or module name, is external)."""
 
     def entries(self, directory: str) -> frozenset[str]:
         """Return the names in a directory, exactly as the file system stores them."""
@@ -372,12 +374,7 @@ def _extract_file_edges(session: _ExtractionSession, file_path: str) -> list[Edg
         if located_import.is_reference:
             references.append(located_import)
             continue
-        targets = (
-            _resolve_extended_import_targets(located_import, file_path, session)
-            if extended
-            else _resolve_import_targets(located_import, file_path, session.project_path)
-        )
-        for resolved, is_external in targets:
+        for resolved, is_external in _resolve_import_targets(located_import, file_path, session):
             if resolved and resolved != source_label:
                 if not is_external and resolved not in session.normalized_py_file_set:
                     debug("Skipped excluded dependency: %s -> %s", file_path, resolved)
@@ -438,7 +435,7 @@ def _resolve_reference(
             if candidate in index:
                 return index[candidate]
             continue
-        resolved, is_external = _resolve_extended_relative_import(
+        resolved, is_external = _resolve_relative_module(
             "." * dots + candidate, source_file, session
         )
         if not is_external and resolved in session.normalized_py_file_set:
@@ -993,6 +990,9 @@ def _extract_dynamic_import_names(node: ast.Call) -> list[str]:
     first_arg = node.args[0]
     if not isinstance(first_arg, ast.Constant) or not isinstance(first_arg.value, str):
         return []
+    if first_arg.value.startswith("."):
+        # Relative to the package argument, which the extended dependencies evaluate.
+        return []
 
     if isinstance(node.func, ast.Name) and node.func.id in {
         "__import__",
@@ -1252,169 +1252,21 @@ def _in_conditional_import(node: ast.AST, ranges: list[tuple[int, int]]) -> bool
     return any(start <= lineno <= end for start, end in ranges)
 
 
-def _resolve_import(
-    import_name: str,
-    source_file: str,
-    project_root: str,
-    kind: ImportKind,
-) -> tuple[str, bool]:
-    """Resolve an import name to an absolute file path.
-
-    Returns (resolved_path, is_external).
-    The path is normalized with forward slashes.
-    """
-    if kind in (
-        ImportKind.RELATIVE_IMPORT,
-        ImportKind.TYPE_IMPORT,
-    ) and import_name.startswith("."):
-        # Relative import
-        return _resolve_relative_import(import_name, source_file, project_root)
-
-    # Absolute import: try to resolve within the project
-    return _resolve_absolute_import(import_name, project_root)
-
-
 def _resolve_import_targets(
-    import_: _LocatedImport,
-    source_file: str,
-    project_root: str,
-) -> list[tuple[str, bool]]:
-    """Resolve an import, including namespace-package submodule aliases."""
-    resolution_kind = import_.resolution_kind or import_.import_kind
-    resolved, is_external = _resolve_import(
-        import_.module_name,
-        source_file,
-        project_root,
-        resolution_kind,
-    )
-    if is_external and import_.fallback_module_name is not None:
-        fallback, fallback_is_external = _resolve_import(
-            import_.fallback_module_name,
-            source_file,
-            project_root,
-            resolution_kind,
-        )
-        if fallback and not fallback_is_external:
-            resolved, is_external = fallback, False
-    if not is_external or not import_.aliases:
-        return [(resolved, is_external)]
-
-    alias_targets: list[tuple[str, bool]] = []
-    found_internal_alias = False
-    for alias in import_.aliases:
-        alias_module = _join_import_alias(import_.module_name, alias)
-        alias_resolved, alias_is_external = _resolve_import(
-            alias_module,
-            source_file,
-            project_root,
-            resolution_kind,
-        )
-        alias_targets.append((alias_resolved, alias_is_external))
-        found_internal_alias = found_internal_alias or not alias_is_external
-
-    if found_internal_alias:
-        return alias_targets
-    return [(resolved, is_external)]
-
-
-def _join_import_alias(module_name: str, alias: str) -> str:
-    """Join a from-import module name with a candidate submodule alias."""
-    if not module_name:
-        return alias
-    if set(module_name) == {"."}:
-        return f"{module_name}{alias}"
-    return f"{module_name}.{alias}"
-
-
-def _resolve_relative_import(
-    import_name: str,
-    source_file: str,
-    project_root: str,
-) -> tuple[str, bool]:
-    """Resolve a relative import (starts with dots)."""
-    # Count dots
-    dots = 0
-    for ch in import_name:
-        if ch == ".":
-            dots += 1
-        else:
-            break
-
-    module_part = import_name[dots:]
-
-    # Navigate up from the source file's directory
-    source_dir = os.path.dirname(os.path.abspath(source_file))
-    for _ in range(dots - 1):  # -1 because first dot = current package
-        source_dir = os.path.dirname(source_dir)
-
-    if module_part:
-        parts = module_part.split(".")
-        candidate_base = os.path.join(source_dir, *parts)
-    else:
-        candidate_base = source_dir
-
-    # Try file.py first, then package/__init__.py
-    for candidate in [
-        candidate_base + ".py",
-        os.path.join(candidate_base, "__init__.py"),
-    ]:
-        if os.path.isfile(candidate):
-            return _normalize(os.path.abspath(candidate)), False
-
-    return _normalize(candidate_base + ".py"), True
-
-
-def _resolve_absolute_import(
-    import_name: str,
-    project_root: str,
-) -> tuple[str, bool]:
-    """Resolve an absolute import within the project."""
-    parts = import_name.split(".")
-
-    # Try resolving from the project root and also from parent directory
-    # (the parent handles the case where project_root is itself a package
-    # and imports use the package name as prefix)
-    search_roots = [project_root]
-    parent = os.path.dirname(project_root)
-    if parent and parent != project_root:
-        search_roots.append(parent)
-
-    for root in search_roots:
-        for i in range(len(parts), 0, -1):
-            path_parts = parts[:i]
-            candidate_base = os.path.join(root, *path_parts)
-
-            # Try as a module file
-            candidate_file = candidate_base + ".py"
-            if os.path.isfile(candidate_file):
-                resolved = _normalize(os.path.abspath(candidate_file))
-                # Only count as internal if it's inside the project root
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
-
-            # Try as a package
-            candidate_init = os.path.join(candidate_base, "__init__.py")
-            if os.path.isfile(candidate_init):
-                resolved = _normalize(os.path.abspath(candidate_init))
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
-
-    # Not found in project → external
-    return import_name, True
-
-
-def _resolve_extended_import_targets(
     import_: _LocatedImport,
     source_file: str,
     session: _ExtractionSession,
 ) -> list[tuple[str, bool]]:
-    """Resolve an import for extended dependencies, per name for `from package import ...`.
+    """Resolve an import to (target, is external) pairs, per name for ``from x import ...``.
 
-    Names must match files and folders exactly, as for Python's import system.
+    ``from package import module`` depends on that module only, as
+    ``import package.module`` does; any other imported name is defined in the
+    package's ``__init__.py``, which then counts once. Names must match files and
+    folders exactly, as for Python's import system.
     """
-    resolved, is_external = _resolve_extended_import(import_.module_name, source_file, session)
+    resolved, is_external = _resolve_module(import_.module_name, source_file, session)
     if is_external and import_.fallback_module_name is not None:
-        fallback, fallback_is_external = _resolve_extended_import(
+        fallback, fallback_is_external = _resolve_module(
             import_.fallback_module_name,
             source_file,
             session,
@@ -1429,9 +1281,7 @@ def _resolve_extended_import_targets(
     found_internal_alias = False
     for alias in import_.aliases:
         alias_module = _join_import_alias(import_.module_name, alias)
-        alias_resolved, alias_is_external = _resolve_extended_import(
-            alias_module, source_file, session
-        )
+        alias_resolved, alias_is_external = _resolve_module(alias_module, source_file, session)
         alias_targets.append((alias_resolved, alias_is_external))
         found_internal_alias = found_internal_alias or not alias_is_external
 
@@ -1445,27 +1295,44 @@ def _resolve_extended_import_targets(
         )
         return [(target, False) for target in targets]
     if found_internal_alias:
+        # A namespace package (no __init__.py): its submodules.
         return alias_targets
     return [(resolved, is_external)]
 
 
-def _resolve_extended_import(
+def _join_import_alias(module_name: str, alias: str) -> str:
+    """Join a from-import module name with a candidate submodule alias."""
+    if not module_name:
+        return alias
+    if set(module_name) == {"."}:
+        return f"{module_name}{alias}"
+    return f"{module_name}.{alias}"
+
+
+def _resolve_module(
     import_name: str,
     source_file: str,
     session: _ExtractionSession,
 ) -> tuple[str, bool]:
-    """Resolve a module name for extended dependencies: relative if it starts with dots."""
+    """Resolve a module name to (project file, False) or (module name, True) if external.
+
+    Names that start with dots are relative to the source file's package.
+    """
     if import_name.startswith("."):
-        return _resolve_extended_relative_import(import_name, source_file, session)
-    return _resolve_extended_absolute_import(import_name, session)
+        return _resolve_relative_module(import_name, source_file, session)
+    resolved = session.absolute_imports.get(import_name)
+    if resolved is None:
+        resolved = _resolve_absolute_module(import_name, session)
+        session.absolute_imports[import_name] = resolved
+    return resolved
 
 
-def _resolve_extended_relative_import(
+def _resolve_relative_module(
     import_name: str,
     source_file: str,
     session: _ExtractionSession,
 ) -> tuple[str, bool]:
-    """Resolve a relative import (starts with dots) for extended dependencies."""
+    """Resolve a relative module name (starts with dots)."""
     dots = len(import_name) - len(import_name.lstrip("."))
     module_part = import_name[dots:]
 
@@ -1481,11 +1348,11 @@ def _resolve_extended_relative_import(
     return _normalize(os.path.join(package_dir, *parts) + ".py"), True
 
 
-def _resolve_extended_absolute_import(
+def _resolve_absolute_module(
     import_name: str,
     session: _ExtractionSession,
 ) -> tuple[str, bool]:
-    """Resolve an absolute import within the project for extended dependencies."""
+    """Resolve an absolute module name within the project."""
     parts = import_name.split(".")
     project_root = session.project_path
 

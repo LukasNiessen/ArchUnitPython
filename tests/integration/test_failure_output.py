@@ -118,20 +118,17 @@ def test_file_dependency_golden():
     )
 
 
-def test_from_package_import_module_points_at_the_package_by_default():
+def test_from_package_import_module_points_at_the_module():
     Path("app/ui/orders.py").write_text("from app.db import db\n", encoding="utf-8")
     rule = (
         project_files(".").in_path("**/orders.py").should_not().depend_on_files().in_folder("**/db")
     )
 
-    assert (
-        "  1. File dependency violation\n"
-        "     app/ui/orders.py:1:1 -> app/db/__init__.py   from app.db import db\n"
-    ) in failure(rule)
-    assert (
-        "  1. File dependency violation\n"
-        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
-    ) in failure(rule, EXTENDED)
+    for options in (None, EXTENDED):
+        assert (
+            "  1. File dependency violation\n"
+            "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
+        ) in failure(rule, options)
 
 
 def test_cycle_golden():

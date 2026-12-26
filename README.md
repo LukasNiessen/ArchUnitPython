@@ -425,6 +425,12 @@ def test_type_only_dependencies_do_not_count_as_runtime_coupling():
 
 ArchUnitPython detects string-based dynamic imports such as `importlib.import_module("my_app.adapters.sql")` and `__import__("my_app.adapters.sql")`.
 
+`from my_app.adapters import sql, connect` is resolved name by name: a name that
+is a submodule or subpackage (`sql`) is a dependency on that module only, like
+`import my_app.adapters.sql`; any other name (`connect`, or `*`) is a dependency
+on the package's `__init__.py`. Names must match file and folder names exactly,
+as for Python's import system.
+
 #### Extended dependencies
 
 With `CheckOptions(extended_dependencies=True)`, ArchUnitPython also finds
@@ -437,12 +443,6 @@ default because rules that pass without it can fail with it:
   `fromlist` and `level`; `runpy.run_module(...)` and `pkgutil.resolve_name(...)`.
 - Attribute chains through imported names, such as
   `my_app.adapters.sql.connect()` after `import my_app`.
-- `from my_app.adapters import sql, connect` resolved name by name: a name that
-  is a submodule or subpackage (`sql`) is a dependency on that module only, like
-  `import my_app.adapters.sql`; any other name (`connect`, or `*`) is a
-  dependency on the package's `__init__.py`. Without the option, the statement
-  is a dependency on `my_app/adapters/__init__.py` (for packages without one, see
-  [Namespace Packages](#namespace-packages)).
 
 ```python
 assert_passes(rule, CheckOptions(extended_dependencies=True))
