@@ -1018,7 +1018,7 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Circular dependency detection** | ✅ First-class | ✅ First-class | ⚠️ Contract/graph based | ⚠️ Import-rule based |
 | **File/folder dependency rules** | ✅ Glob + regex | ✅ Module config | ✅ Import contracts | ✅ Module rules |
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
-| **External dependency rules** | ✅ `depend_on_external_modules()` | ⚠️ Internal module focus | ⚠️ Import contract focus | ⚠️ Internal import focus |
+| **External dependency rules** | ✅ `depend_on_external_modules()` | ✅ Supported, plus declared-vs-used checks | ✅ Supported | ✅ Supported |
 | **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
 | **Dynamic import detection** | ✅ `importlib` + `__import__` string calls (more with `extended_dependencies`) | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |
 | **Inline ignore directives** | ✅ `# archunit: ignore` | ✅ Supported | ⚠️ Config-based ignores | ⚠️ Rule/exclusion based |
@@ -1026,7 +1026,8 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Code metrics** | ✅ Counts, LCOM, distance metrics | ❌ No | ❌ No | ❌ No |
 | **Custom rules and metrics** | ✅ Full support | ❌ No | ⚠️ Custom contracts | ⚠️ Limited custom rule composition |
 | **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ❌ No |
-| **Empty test protection** | ✅ Fails by default | ⚠️ Config validation | ⚠️ Contract validation | ⚠️ Not the main focus |
+| **Empty test protection** | ✅ Any empty selection fails by default | ⚠️ Warns on unknown modules | ✅ Errors on unknown modules and missing layers | ✅ Errors on unknown modules |
+| **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests) | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
 | **Graph/reporting** | ✅ DOT, Mermaid, D2, CSV, JSON, HTML graph reports + metrics HTML | ✅ DOT, JSON, web graph | ✅ Browser UI | ⚠️ Optional graph visualization |
 | **Best fit** | Architecture tests, CI fitness functions, metrics, diagrams | Modular monolith dependency governance | Config-driven import contracts | pytest import-boundary checks |
 
