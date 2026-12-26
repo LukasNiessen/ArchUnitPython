@@ -17,7 +17,7 @@ The #1 ArchUnit-style architecture testing library for Python, measured by GitHu
 
 _Inspired by the amazing ArchUnit library but we are not affiliated with ArchUnit._
 
-[Setup](#-setup) • [Use Cases](#-use-cases) • [Features](#-features) • [Why ArchUnitPython?](#-library-comparison) • [Sponsor](https://github.com/sponsors/LukasNiessen) • [Contributing](CONTRIBUTING.md) • [Documentation](https://lukasniessen.github.io/ArchUnitPython/)
+[Setup](#-setup) • [Use Cases](#-use-cases) • [Used By](#-used-by) • [Features](#-features) • [Why ArchUnitPython?](#-library-comparison) • [Sponsor](https://github.com/sponsors/LukasNiessen) • [Contributing](CONTRIBUTING.md) • [Documentation](https://lukasniessen.github.io/ArchUnitPython/)
 
 ## ⚡ 5 min Quickstart
 
@@ -328,6 +328,16 @@ Ensure services/modules don't have forbidden cross-dependencies.
 Here is a repository with a fully functioning example that uses ArchUnitPython to ensure architectural rules:
 
 - **[RAG Pipeline Test Showcase](https://github.com/LukasNiessen/ArchUnitPython-TestRepo-RAG)**: A test showcase demonstrating ArchUnitPython's architecture testing capabilities on a RAG pipeline
+
+## 🏢 Used By
+
+Organizations whose public repositories use ArchUnitPython:
+
+- **ICTU**: [ICTU/quality-time](https://github.com/ICTU/quality-time), [ICTU/update-time](https://github.com/ICTU/update-time), [ICTU/mutation-time](https://github.com/ICTU/mutation-time)
+- **GRAIL lab, Université Laval**: [GRAAL-Research/deepparse](https://github.com/GRAAL-Research/deepparse)
+- **Civic Tech DC**: [civictechdc/votecatcher](https://github.com/civictechdc/votecatcher)
+
+_Compiled from public GitHub repositories in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
 
 ## 🐣 Features
 
