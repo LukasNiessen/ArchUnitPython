@@ -24,6 +24,7 @@ from archunitpython.common.fluentapi.rule_description import RuleDescription, di
 from archunitpython.common.pattern_matching import normalize_path
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.projection.types import MapFunction
+from archunitpython.common.types import ProjectPath
 from archunitpython.slices.assertion.admissible_edges import (
     CoherenceOptions,
     gather_positive_violations,
@@ -38,11 +39,12 @@ from archunitpython.slices.projection.slicing_projections import (
 from archunitpython.slices.uml.generate_rules import Rule, generate_rule
 
 
-def project_slices(project_path: str | None = None) -> "SliceConditionBuilder":
+def project_slices(project_path: ProjectPath = None) -> "SliceConditionBuilder":
     """Entry point for slice-level architecture rules.
 
     Args:
-        project_path: Root directory of the project to analyze.
+        project_path: Root directory of the project to analyze, or a list of
+            source roots to analyze as one project.
     """
     return SliceConditionBuilder(project_path)
 
@@ -50,7 +52,7 @@ def project_slices(project_path: str | None = None) -> "SliceConditionBuilder":
 class SliceConditionBuilder:
     """Initial builder - define how files are grouped into slices."""
 
-    def __init__(self, project_path: str | None = None) -> None:
+    def __init__(self, project_path: ProjectPath = None) -> None:
         self._project_path = project_path
         self._pattern: str | None = None
         self._regex: re.Pattern[str] | None = None
@@ -82,7 +84,7 @@ class PositiveConditionBuilder:
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         pattern: str | None,
         regex: re.Pattern[str] | None,
     ) -> None:
@@ -136,7 +138,7 @@ class NegativeConditionBuilder:
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         pattern: str | None,
         regex: re.Pattern[str] | None,
     ) -> None:
@@ -174,7 +176,7 @@ class PositiveSliceCondition(RuleRationaleMixin):
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         pattern: str | None,
         regex: re.Pattern[str] | None,
         puml_content: str,
@@ -232,7 +234,7 @@ class NegativeSliceCondition(RuleRationaleMixin):
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         pattern: str | None,
         regex: re.Pattern[str] | None,
         source: str,

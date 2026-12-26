@@ -43,7 +43,7 @@ from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.projection.project_nodes import project_to_nodes
 from archunitpython.common.projection.types import ProjectedNode
 from archunitpython.common.regex_factory import RegexFactory
-from archunitpython.common.types import Filter, Pattern
+from archunitpython.common.types import Filter, Pattern, ProjectPath
 from archunitpython.files.assertion.custom_file_logic import (
     CustomFileCondition,
     gather_custom_file_violations,
@@ -56,12 +56,13 @@ from archunitpython.files.assertion.depend_on_files import gather_depend_on_file
 from archunitpython.files.assertion.matching_files import gather_regex_matching_violations
 
 
-def project_files(project_path: str | None = None) -> "FileConditionBuilder":
+def project_files(project_path: ProjectPath = None) -> "FileConditionBuilder":
     """Entry point for file-level architecture rules.
 
     Args:
-        project_path: Root directory of the project to analyze.
-            Defaults to current working directory.
+        project_path: Root directory of the project to analyze, or a list of
+            source roots (``["src", "libs/common/src"]``) to analyze as one
+            project. Defaults to current working directory.
     """
     return FileConditionBuilder(project_path)
 
@@ -73,7 +74,7 @@ files = project_files
 class FileConditionBuilder:
     """Initial builder for file rules - select files to apply rules to."""
 
-    def __init__(self, project_path: str | None = None) -> None:
+    def __init__(self, project_path: ProjectPath = None) -> None:
         self._project_path = project_path
         self._filters: list[Filter] = []
 
@@ -104,7 +105,7 @@ class FileConditionBuilder:
 class FilesShouldCondition:
     """Intermediate builder that allows adding more filters or moving to assertions."""
 
-    def __init__(self, project_path: str | None, filters: list[Filter]) -> None:
+    def __init__(self, project_path: ProjectPath, filters: list[Filter]) -> None:
         self._project_path = project_path
         self._filters = filters
 
@@ -135,7 +136,7 @@ class FilesShouldCondition:
 class PositiveMatchPatternFileConditionBuilder:
     """Positive assertion builder - files SHOULD have certain properties."""
 
-    def __init__(self, project_path: str | None, filters: list[Filter]) -> None:
+    def __init__(self, project_path: ProjectPath, filters: list[Filter]) -> None:
         self._project_path = project_path
         self._filters = filters
 
@@ -194,7 +195,7 @@ class PositiveMatchPatternFileConditionBuilder:
 class NegatedMatchPatternFileConditionBuilder:
     """Negative assertion builder - files SHOULD NOT have certain properties."""
 
-    def __init__(self, project_path: str | None, filters: list[Filter]) -> None:
+    def __init__(self, project_path: ProjectPath, filters: list[Filter]) -> None:
         self._project_path = project_path
         self._filters = filters
 
@@ -249,7 +250,7 @@ class NegatedMatchPatternFileConditionBuilder:
 class DependOnFileConditionBuilder:
     """Configure dependency target patterns."""
 
-    def __init__(self, project_path: str | None, filters: list[Filter], is_negated: bool) -> None:
+    def __init__(self, project_path: ProjectPath, filters: list[Filter], is_negated: bool) -> None:
         self._project_path = project_path
         self._filters = filters
         self._is_negated = is_negated
@@ -289,7 +290,7 @@ class DependOnFileConditionBuilder:
 class DependOnExternalModuleConditionBuilder:
     """Configure external module dependency target patterns."""
 
-    def __init__(self, project_path: str | None, filters: list[Filter], is_negated: bool) -> None:
+    def __init__(self, project_path: ProjectPath, filters: list[Filter], is_negated: bool) -> None:
         self._project_path = project_path
         self._filters = filters
         self._is_negated = is_negated
@@ -313,7 +314,7 @@ class DependOnExternalModuleConditionBuilder:
 
 
 def _get_filtered_nodes(
-    project_path: str | None,
+    project_path: ProjectPath,
     filters: list[Filter],
     options: CheckOptions | None,
 ) -> list[ProjectedNode]:
@@ -337,7 +338,7 @@ def _selected_files(graph: Graph, filters: list[Filter]) -> list[str]:
 class CycleFreeFileCondition(RuleRationaleMixin):
     """Checkable that verifies no cycles exist among filtered files."""
 
-    def __init__(self, project_path: str | None, filters: list[Filter]) -> None:
+    def __init__(self, project_path: ProjectPath, filters: list[Filter]) -> None:
         self._project_path = project_path
         self._filters = filters
 
@@ -385,7 +386,7 @@ class DependOnFileCondition(RuleRationaleMixin):
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         subject_filters: list[Filter],
         object_filters: list[Filter],
         is_negated: bool,
@@ -453,7 +454,7 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         subject_filters: list[Filter],
         module_filters: list[Filter],
         is_negated: bool,
@@ -512,7 +513,7 @@ class MatchPatternFileCondition(RuleRationaleMixin):
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         pre_filters: list[Filter],
         check_filters: list[Filter],
         is_negated: bool,
@@ -546,7 +547,7 @@ class CustomFileCheckableCondition(RuleRationaleMixin):
 
     def __init__(
         self,
-        project_path: str | None,
+        project_path: ProjectPath,
         filters: list[Filter],
         condition: CustomFileCondition,
         message: str,

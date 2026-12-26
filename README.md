@@ -179,6 +179,29 @@ which files are included in metric measurements. ArchUnitPython does not infer a
 `src/` import root from `pyproject.toml` or your Python environment; pass it
 explicitly for this layout.
 
+#### Several source roots
+
+A monorepo, or a project whose libraries have their own `src` folders, has
+several import roots. Pass them as a list, and rules see them as one project:
+
+```python
+def test_orders_do_not_use_billing():
+    rule = (
+        project_files(["services/orders/src", "services/billing/src", "libs/shared/src"])
+        .in_folder("**/orders/**")
+        .should_not()
+        .depend_on_files()
+        .in_folder("**/billing/**")
+    )
+    assert_passes(rule)
+```
+
+`project_files(...)`, `project_layers(...)` and `project_slices(...)` take a list,
+and so does `"project_path"` in a [config file](#loading-common-rules-from-config).
+An absolute import resolves against the roots in order, as with `sys.path`, and a
+module that is in none of them is external. Each root reads its own
+`.archignore`. `metrics(...)` and `project_graph(...)` take a single root.
+
 ## 🎬 Demo
 
 https://github.com/user-attachments/assets/56f2ad65-a2e1-4965-b84d-445cf7bf4cd2
@@ -281,6 +304,7 @@ def test_configured_architecture_rules():
         assert_passes(rule)
 ```
 
+`"project_path"` may also be a list of [source roots](#several-source-roots).
 Supported rule types are `no_cycles`, `forbidden_dependency`, and
 `forbidden_external_dependency`. Every rule may set `because`, the reason the
 rule exists, which failures print like [`.because(...)`](#explaining-rules-with-because).
@@ -1018,6 +1042,7 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Circular dependency detection** | ✅ First-class | ✅ First-class | ⚠️ Contract/graph based | ⚠️ Import-rule based |
 | **File/folder dependency rules** | ✅ Glob + regex | ✅ Module config | ✅ Import contracts | ✅ Module rules |
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
+| **Multiple source roots** | ✅ `project_files(["src", "libs/x/src"])` | ✅ `source_roots` | ✅ `root_packages` | ⚠️ One root per evaluable architecture |
 | **External dependency rules** | ✅ `depend_on_external_modules()` | ✅ Supported, plus declared-vs-used checks | ✅ Supported | ✅ Supported |
 | **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
 | **Dynamic import detection** | ✅ `importlib` + `__import__` string calls (more with `extended_dependencies`) | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |

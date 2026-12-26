@@ -118,6 +118,37 @@ class TestRulesFromConfig:
             if isinstance(v, ViolatingExternalModuleDependency)
         ] == ["requests.adapters"]
 
+    def test_project_path_may_list_several_source_roots(self):
+        self._write("services/orders/src/orders/api.py", "from billing.invoices import create\n")
+        self._write("services/billing/src/billing/invoices.py", "def create(): ...\n")
+        config_path = self._write_config(
+            {
+                "project_path": ["services/orders/src", "services/billing/src"],
+                "rules": [
+                    {
+                        "type": "forbidden_dependency",
+                        "source": "**/orders/**",
+                        "target": "**/billing/**",
+                    }
+                ],
+            }
+        )
+
+        violations = rules_from_config(config_path)[0].check()
+
+        assert [
+            v.dependency.target_label.rsplit("/services/", 1)[-1]
+            for v in violations
+            if isinstance(v, ViolatingFileDependency)
+        ] == ["billing/src/billing/invoices.py"]
+
+    @pytest.mark.parametrize("project_path", [[], ["src", ""], ["src", 1]])
+    def test_rejects_a_list_of_project_paths_that_is_not_all_paths(self, project_path):
+        config_path = self._write_config({"project_path": project_path, "rules": []})
+
+        with pytest.raises(UserError, match="'project_path' must be a string or a non-empty list"):
+            rules_from_config(config_path)
+
     def test_rejects_missing_rules_list(self):
         config_path = self._write_config({"project_path": "src"})
 
