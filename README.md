@@ -381,8 +381,11 @@ Organizations whose public repositories use ArchUnitPython:
 - **ICTU**: [ICTU/quality-time](https://github.com/ICTU/quality-time), [ICTU/update-time](https://github.com/ICTU/update-time), [ICTU/mutation-time](https://github.com/ICTU/mutation-time)
 - **GRAIL lab, Université Laval**: [GRAAL-Research/deepparse](https://github.com/GRAAL-Research/deepparse)
 - **Civic Tech DC**: [civictechdc/votecatcher](https://github.com/civictechdc/votecatcher)
+- …and many more.
 
-_Compiled from public GitHub repositories in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
+This list only covers public repositories. ArchUnitPython also has strong enterprise adoption in private codebases.
+
+_Compiled in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
 
 ## 🐣 Features
 
