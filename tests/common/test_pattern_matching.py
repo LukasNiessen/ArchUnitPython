@@ -142,6 +142,39 @@ class TestGlobstar:
         )
 
 
+class TestModuleMatcher:
+    """External module patterns match whole dotted names and their submodules."""
+
+    @pytest.mark.parametrize(
+        ("pattern", "module", "matches"),
+        [
+            ("requests", "requests", True),
+            ("requests", "requests.adapters", True),
+            ("requests", "grequests", False),
+            ("requests", "requests_toolbelt", False),
+            ("sqlalchemy", "sqlalchemy.orm", True),
+            ("sqlalchemy.orm", "sqlalchemy", False),
+            ("sqlalchemy.orm", "sqlalchemy.orm.session", True),
+            ("shop", "shop.api.routes", True),
+            ("shop", "shop_admin", False),
+            ("shop*", "shop_admin.views", True),
+            ("shop*", "myshop", False),
+            ("*requests*", "grequests", True),
+            ("**.models", "app.models.user", True),
+            ("**.models", "appmodels", False),
+        ],
+    )
+    def test_module_globs(self, pattern, module, matches):
+        filter_ = RegexFactory.module_matcher(pattern)
+        assert filter_.options.target == "module"
+        assert matches_pattern(module, filter_) is matches
+
+    def test_a_regex_is_searched_in_the_module_name(self):
+        filter_ = RegexFactory.module_matcher(re.compile(r"^g?requests$"))
+        assert matches_pattern("grequests", filter_)
+        assert not matches_pattern("requests.adapters", filter_)
+
+
 class TestRegexFactory:
     def test_filename_matcher_glob(self):
         f = RegexFactory.filename_matcher("*.py")

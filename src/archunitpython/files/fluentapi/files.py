@@ -292,9 +292,12 @@ class DependOnExternalModuleConditionBuilder:
     def matching(self, module_name: Pattern) -> "DependOnExternalModuleCondition":
         """Target external modules by dotted module name pattern.
 
-        Multiple calls are combined with OR semantics.
+        A glob matches whole module names and their submodules: ``requests``
+        matches ``requests`` and ``requests.adapters``, not ``grequests``; ``*``
+        stays within one dotted segment. A compiled regex is searched in the module
+        name. Multiple calls are combined with OR semantics.
         """
-        self._module_filters.append(RegexFactory.path_matcher(module_name))
+        self._module_filters.append(RegexFactory.module_matcher(module_name))
         return DependOnExternalModuleCondition(
             self._project_path,
             self._filters,
@@ -423,7 +426,7 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
 
     def matching(self, module_name: Pattern) -> "DependOnExternalModuleCondition":
         """Add another external module pattern using OR semantics."""
-        self._module_filters.append(RegexFactory.path_matcher(module_name))
+        self._module_filters.append(RegexFactory.module_matcher(module_name))
         return self
 
     def _describe(self) -> RuleDescription:

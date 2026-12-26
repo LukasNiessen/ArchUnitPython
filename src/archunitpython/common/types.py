@@ -9,7 +9,8 @@ from typing import Literal, Union
 Pattern = Union[str, re.Pattern[str]]
 """A pattern can be a glob string or a compiled regex."""
 
-MatchTarget = Literal["filename", "path", "path-no-filename", "classname"]
+MatchTarget = Literal["filename", "path", "path-no-filename", "classname", "module"]
+"""What a filter's pattern is matched against; ``module`` is a dotted module name."""
 MatchType = Literal["exact", "partial"]
 
 

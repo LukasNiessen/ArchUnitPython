@@ -24,13 +24,31 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     but not ``/repo/src/myapi/x.py``.
     """
     anchored = pattern.startswith("/")
-    segments = pattern[1:].split("/") if anchored else pattern.split("/")
+    body = _segments_to_regex(pattern[1:] if anchored else pattern, "/")
+    start = "^/" if anchored else "(?:^|/)"
+    return re.compile(f"{start}{body}\\Z", re.DOTALL)
+
+
+def _module_glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Convert a glob over dotted module names to a regex that matches whole names.
+
+    The glob matches a module and its submodules: ``requests`` matches
+    ``requests`` and ``requests.adapters`` but not ``grequests``. Wildcards stay
+    within one dotted segment, and ``**`` as a whole segment matches zero or more.
+    """
+    return re.compile(f"^{_segments_to_regex(pattern, '.')}(?:\\..*)?\\Z", re.DOTALL)
+
+
+def _segments_to_regex(pattern: str, separator: str) -> str:
+    """Translate a glob whose segments are separated by ``separator`` (``/`` or ``.``)."""
+    segments = pattern.split(separator)
     # Consecutive globstars mean the same as one.
     collapsed: list[str] = []
     for segment in segments:
         if not (segment == "**" and collapsed and collapsed[-1] == "**"):
             collapsed.append(segment)
 
+    sep = re.escape(separator)
     last = len(collapsed) - 1
     pieces: list[str] = []
     for index, segment in enumerate(collapsed):
@@ -38,25 +56,24 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
             if last == 0:
                 pieces.append(".*")
             elif index == 0:
-                pieces.append("(?:.*/)?")
+                pieces.append(f"(?:.*{sep})?")
             elif index == last:
-                pieces.append("(?:/.*)?")
+                pieces.append(f"(?:{sep}.*)?")
             else:
-                pieces.append("/(?:.*/)?")
+                pieces.append(f"{sep}(?:.*{sep})?")
             continue
         # A leading or inner globstar already ends with the separator.
-        separator = "/" if index > 0 and collapsed[index - 1] != "**" else ""
-        pieces.append(separator + _segment_to_regex(segment))
-
-    start = "^/" if anchored else "(?:^|/)"
-    return re.compile(f"{start}{''.join(pieces)}\\Z", re.DOTALL)
+        before = sep if index > 0 and collapsed[index - 1] != "**" else ""
+        pieces.append(before + _segment_to_regex(segment, separator))
+    return "".join(pieces)
 
 
-def _segment_to_regex(segment: str) -> str:
-    """Translate one path segment of a glob; no wildcard matches ``/``.
+def _segment_to_regex(segment: str, separator: str) -> str:
+    """Translate one segment of a glob; no wildcard matches the separator.
 
     Character classes are translated as by :func:`fnmatch.translate`.
     """
+    any_char = f"[^{separator}]"
     i, n = 0, len(segment)
     pieces: list[str] = []
     while i < n:
@@ -65,9 +82,9 @@ def _segment_to_regex(segment: str) -> str:
         if char == "*":
             while i < n and segment[i] == "*":
                 i += 1
-            pieces.append("[^/]*")
+            pieces.append(f"{any_char}*")
         elif char == "?":
-            pieces.append("[^/]")
+            pieces.append(any_char)
         elif char == "[":
             j = i
             if j < n and segment[j] == "!":
@@ -79,14 +96,14 @@ def _segment_to_regex(segment: str) -> str:
             if j >= n:
                 pieces.append("\\[")
                 continue
-            pieces.append(_character_class(segment, i, j))
+            pieces.append(_character_class(segment, i, j, separator))
             i = j + 1
         else:
             pieces.append(re.escape(char))
     return "".join(pieces)
 
 
-def _character_class(pattern: str, i: int, j: int) -> str:
+def _character_class(pattern: str, i: int, j: int, separator: str) -> str:
     """Translate the character class ``pattern[i:j]`` (between brackets), like fnmatch."""
     stuff = pattern[i:j]
     if "-" not in stuff:
@@ -119,9 +136,10 @@ def _character_class(pattern: str, i: int, j: int) -> str:
     if not stuff:
         return "(?!)"  # An empty class never matches.
     if stuff == "!":
-        return "[^/]"  # A negated empty class matches any one character.
+        return f"[^{separator}]"  # A negated empty class matches any one character.
     if stuff[0] == "!":
-        stuff = "^" + stuff[1:] + "/"  # A negated class stays within the segment, too.
+        # A negated class stays within the segment, too.
+        stuff = "^" + stuff[1:] + separator
     elif stuff[0] in ("^", "["):
         stuff = "\\" + stuff
     return f"[{stuff}]"
@@ -181,6 +199,21 @@ class RegexFactory:
             regexp=_pattern_to_regex(path),
             options=PatternMatchingOptions(target="path"),
             source=path,
+        )
+
+    @staticmethod
+    def module_matcher(module: Pattern) -> Filter:
+        """Create a filter that matches dotted module names.
+
+        A glob matches whole names and their submodules: ``requests`` matches
+        ``requests`` and ``requests.adapters``, not ``grequests``. A compiled regex
+        is searched in the module name as given.
+        """
+        regexp = module if isinstance(module, re.Pattern) else _module_glob_to_regex(module)
+        return Filter(
+            regexp=regexp,
+            options=PatternMatchingOptions(target="module"),
+            source=module,
         )
 
     @staticmethod

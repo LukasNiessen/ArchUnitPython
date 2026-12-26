@@ -405,6 +405,11 @@ def test_domain_does_not_import_requests():
     assert_passes(rule)
 ```
 
+`matching()` takes a dotted module name: `"requests"` matches `import requests`
+and `from requests.adapters import HTTPAdapter`, but not `import grequests`.
+`*` stays within one dotted segment (`"requests*"` also matches
+`requests_toolbelt`), and a compiled regex is searched in the module name.
+
 ### TYPE_CHECKING-aware Analysis
 
 ```python

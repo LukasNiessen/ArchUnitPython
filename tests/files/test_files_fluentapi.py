@@ -203,6 +203,58 @@ class TestDependOnExternalModules:
             "os",
         }
 
+    def test_a_module_pattern_matches_submodules_but_not_other_names(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "shop/__init__.py": "",
+                "shop/domain/__init__.py": "",
+                "shop/domain/client.py": "from requests.adapters import HTTPAdapter\n",
+                "shop/domain/models.py": "import sqlalchemy.orm\n",
+                "shop/domain/fetch.py": "import grequests\nimport requests_toolbelt\n",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path))
+            .in_folder("**/domain/**")
+            .should_not()
+            .depend_on_external_modules()
+            .matching("requests")
+            .matching("sqlalchemy")
+        )
+
+        violations = rule.check()
+
+        assert sorted(
+            (os.path.basename(v.dependency.source_label), v.dependency.target_label)
+            for v in violations
+            if isinstance(v, ViolatingExternalModuleDependency)
+        ) == [("client.py", "requests.adapters"), ("models.py", "sqlalchemy.orm")]
+
+    def test_a_library_rule_catches_imports_of_the_application_package(self, tmp_path):
+        # A second source root imports the application, which is external to it.
+        _write(
+            tmp_path,
+            {
+                "libs/common/src/common/__init__.py": "",
+                "libs/common/src/common/util.py": "from shop.api.routes import router\n",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path / "libs" / "common" / "src"))
+            .should_not()
+            .depend_on_external_modules()
+            .matching("shop")
+        )
+
+        violations = rule.check()
+
+        assert [
+            v.dependency.target_label
+            for v in violations
+            if isinstance(v, ViolatingExternalModuleDependency)
+        ] == ["shop.api.routes"]
+
     def test_external_dependency_violations_format_cleanly(self):
         rule = (
             project_files(FIXTURES_DIR)
