@@ -10,6 +10,7 @@ import tokenize
 from dataclasses import dataclass, field
 
 from archunitpython.common.extraction.graph import Edge, Graph, ImportKind, ImportLocation
+from archunitpython.common.extraction.source import UnparsableFileError, parse_source
 from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.logging.inspection import debug, debug_enabled
 from archunitpython.common.pattern_matching import matches_all_patterns
@@ -345,6 +346,28 @@ def _extract_file_edges(session: _ExtractionSession, file_path: str) -> list[Edg
 
     debug("Processing file: %s", file_path)
     source_label = _normalize(file_path)
+    extended = session.extended_dependencies
+    try:
+        located_imports = (
+            _extract_extended_imports(file_path)
+            if extended
+            else _extract_located_imports(file_path)
+        )
+    except UnparsableFileError as unparsable:
+        # Rules that need this file's dependencies report it instead of
+        # silently treating it as a file without any.
+        debug("Unparsable file: %s: %s", file_path, unparsable.error.message)
+        edges = [
+            Edge(
+                source=source_label,
+                target=source_label,
+                external=False,
+                parse_error=unparsable.error,
+            )
+        ]
+        session.edges_by_file[file_path] = edges
+        return edges
+
     edges = [
         Edge(
             source=source_label,
@@ -352,11 +375,6 @@ def _extract_file_edges(session: _ExtractionSession, file_path: str) -> list[Edg
             external=False,
         )
     ]
-
-    extended = session.extended_dependencies
-    located_imports = (
-        _extract_extended_imports(file_path) if extended else _extract_located_imports(file_path)
-    )
     statement_targets: set[str] = set()
     references: list[_LocatedImport] = []
     for located_import in located_imports:
@@ -541,27 +559,18 @@ def _should_exclude_path(
 def _extract_imports(file_path: str) -> list[tuple[str, ImportKind]]:
     """Parse a Python file and extract all import statements.
 
-    Returns list of (module_name, import_kind) tuples.
+    Returns list of (module_name, import_kind) tuples; none if the file does not parse.
     """
-    return [
-        (import_.module_name, import_.import_kind)
-        for import_ in _extract_located_imports(file_path)
-    ]
-
-
-def _parse(file_path: str) -> tuple[str, ast.Module] | None:
-    """Read and parse a Python file; None if it cannot be read or does not parse."""
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            source = f.read()
-    except (OSError, IOError):
-        return None
+        located_imports = _extract_located_imports(file_path)
+    except UnparsableFileError:
+        return []
+    return [(import_.module_name, import_.import_kind) for import_ in located_imports]
 
-    try:
-        tree = ast.parse(source, filename=file_path)
-    except SyntaxError:
-        return None
-    return source, tree
+
+def _parse(file_path: str) -> tuple[str, ast.Module]:
+    """Read and parse a Python file; raise UnparsableFileError if that fails."""
+    return parse_source(file_path)
 
 
 def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
@@ -570,12 +579,9 @@ def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
     Finds import statements and dynamic imports of a literal module name with
     ``importlib.import_module`` or ``__import__``. With
     ``CheckOptions(extended_dependencies=True)``, ``_extract_extended_imports``
-    is used instead.
+    is used instead. Raises ``UnparsableFileError`` if the file does not parse.
     """
-    parsed = _parse(file_path)
-    if parsed is None:
-        return []
-    source, tree = parsed
+    source, tree = _parse(file_path)
 
     imports: list[_LocatedImport] = []
     lines = _SourceLines(source)
@@ -623,12 +629,10 @@ def _extract_extended_imports(file_path: str) -> list[_LocatedImport]:
     Besides import statements, finds dynamic imports of a literal module name in
     more forms (see ``_dynamic_import``) and attribute chains through imported
     names (``is_reference``), for example ``app.db.query()`` after ``import app``.
-    Used with ``CheckOptions(extended_dependencies=True)``.
+    Used with ``CheckOptions(extended_dependencies=True)``. Raises
+    ``UnparsableFileError`` if the file does not parse.
     """
-    parsed = _parse(file_path)
-    if parsed is None:
-        return []
-    source, tree = parsed
+    source, tree = _parse(file_path)
 
     imports: list[_LocatedImport] = []
     lines = _SourceLines(source)
@@ -1421,6 +1425,7 @@ def _merge_edges(edges: list[Edge]) -> list[Edge]:
                 external=group[-1].external,
                 import_kinds=tuple(sorted(kinds, key=lambda k: k.value)),
                 locations=tuple(sorted(locations, key=lambda loc: (loc.line, loc.column))),
+                parse_error=next((e.parse_error for e in group if e.parse_error), None),
             )
         )
     return merged

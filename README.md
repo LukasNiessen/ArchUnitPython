@@ -460,10 +460,19 @@ assert_passes(rule, CheckOptions(extended_dependencies=True))
 Invisible to the analysis either way: module names built at runtime (f-strings,
 variables), lookups in `sys.modules`, modules loaded from a file path
 (`importlib.util.spec_from_file_location`, `runpy.run_path`), lazy module
-attributes (PEP 562 `__getattr__`), `exec`/`eval`, the parent packages'
-`__init__.py` files that Python runs before importing a submodule, and files
-that do not parse with the Python version running the tests or that start with a
-UTF-8 byte order mark (they are skipped).
+attributes (PEP 562 `__getattr__`), `exec`/`eval`, and the parent packages'
+`__init__.py` files that Python runs before importing a submodule.
+
+Files are read as Python reads them, with a UTF-8 byte order mark or a coding
+declaration. A file that a rule has to analyse but that does not parse with the
+Python version running the tests fails the rule as an "Unparsable file", with
+the file, line and column and the parser's message, instead of being skipped:
+
+```
+  1. Unparsable file: this rule cannot check it
+     src/my_app/api/routes.py:12:23   SyntaxError: multiple exception types must be parenthesized
+     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore.
+```
 
 For known migration shims, you can suppress one import edge locally:
 

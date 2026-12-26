@@ -121,16 +121,36 @@ class TestImportLocations:
         assert edge.locations == (location,)
 
     @pytest.mark.parametrize("options", [None, EXTENDED], ids=["default", "extended"])
-    def test_file_with_a_byte_order_mark_is_skipped_as_before(self, project, options):
-        # The byte order mark is not valid Python source for ast.parse, so such a
-        # file has no dependencies, as in earlier versions; it is still a file.
+    def test_file_with_a_byte_order_mark_is_analysed(self, project, options):
+        # Editors on Windows often save UTF-8 with a byte order mark; Python runs it.
         (project / "app/ui/view.py").write_bytes(b"\xef\xbb\xbfimport app.db.db\n")
+
+        edge = edges_from(project, "app/ui/view.py", options)["app/db/db.py"]
+
+        assert edge.locations == (ImportLocation(1, 1, "import app.db.db"),)
+
+    def test_file_with_a_coding_declaration_is_decoded_with_it(self, project):
+        (project / "app/ui/view.py").write_bytes(
+            '# -*- coding: latin-1 -*-\nx = "\u00e9"; import app.db.db\n'.encode("latin-1")
+        )
+
+        edge = edges_from(project, "app/ui/view.py")["app/db/db.py"]
+
+        assert edge.locations == (ImportLocation(2, 10, "import app.db.db"),)
+
+    @pytest.mark.parametrize("options", [None, EXTENDED], ids=["default", "extended"])
+    def test_a_file_that_does_not_parse_is_marked_on_its_self_edge(self, project, options):
+        write(project, "app/ui/view.py", "import app.db.db\n\ndef broken(:\n    pass\n")
 
         graph = extract_graph(str(project), options=options)
 
-        assert edges_from(project, "app/ui/view.py", options) == {}
         view = str(project / "app/ui/view.py").replace("\\", "/")
-        assert any(edge.source == edge.target == view for edge in graph)
+        edges = [edge for edge in graph if edge.source == view]
+        assert [edge.target for edge in edges] == [view]
+        error = edges[0].parse_error
+        assert error is not None
+        assert error.message.startswith("SyntaxError: ")
+        assert (error.line, error.column) == (3, 12)
 
     def test_backslash_continuation_is_joined(self, project):
         write(project, "app/ui/view.py", "from app.db.db import \\\n    query\n")

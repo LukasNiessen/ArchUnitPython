@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+from archunitpython.common.assertion.violation import UnparsableFileViolation
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
 from archunitpython.common.extraction.graph import Edge
 from archunitpython.common.projection.types import ProjectedEdge
@@ -330,6 +331,31 @@ class TestSlicesFluentAPI:
         )
 
         assert rule.check() == []
+
+    def test_a_file_in_a_slice_that_does_not_parse_is_reported(self, tmp_path):
+        for relative_path, content in {
+            "features/cart/__init__.py": "",
+            "features/cart/view.py": "import features.billing.api\n\ndef broken(:\n    pass\n",
+            "features/billing/__init__.py": "",
+            "features/billing/api.py": "",
+            "tools/script.py": "def broken(:\n    pass\n",
+        }.items():
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        clear_graph_cache()
+
+        violations = (
+            project_slices(str(tmp_path))
+            .defined_by("features/(**)/**")
+            .should_not()
+            .contain_dependency("cart", "billing")
+            .check()
+        )
+
+        # script.py is in no slice, so this rule does not need it.
+        assert [os.path.basename(v.file_path) for v in violations] == ["view.py"]
+        assert isinstance(violations[0], UnparsableFileViolation)
 
     def test_rule_sentences(self):
         puml_path = os.path.join(FIXTURES_DIR, "architecture.puml")

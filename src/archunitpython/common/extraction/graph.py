@@ -32,6 +32,20 @@ class ImportLocation:
 
 
 @dataclass(frozen=True)
+class ParseError:
+    """Why a Python file could not be analysed: it does not parse or cannot be read."""
+
+    message: str
+    """What went wrong, e.g. ``SyntaxError: invalid syntax``."""
+
+    line: int | None = None
+    """1-based line of the error, if known."""
+
+    column: int | None = None
+    """1-based column of the error, if known."""
+
+
+@dataclass(frozen=True)
 class Edge:
     """A dependency edge between two files.
 
@@ -52,6 +66,10 @@ class Edge:
 
     locations: tuple[ImportLocation, ...] = field(default=(), compare=False)
     """Every place in the source file that creates this edge, in source order."""
+
+    parse_error: ParseError | None = field(default=None, compare=False)
+    """Set on a file's self-edge when the file could not be analysed; it then has no
+    other edges."""
 
 
 Graph = list[Edge]

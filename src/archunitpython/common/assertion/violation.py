@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import platform
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -31,3 +32,25 @@ class EmptyTestViolation(Violation):
     message: str
     is_negated: bool = False
     noun: str = "file"
+
+
+@dataclass
+class UnparsableFileViolation(Violation):
+    """A file that a rule has to analyse but that does not parse or cannot be read.
+
+    The rule cannot check such a file, so it reports the file instead of passing
+    over it. Exclude the file in ``.archignore`` if it is not meant to be analysed.
+
+    Attributes:
+        file_path: The file.
+        message: What went wrong, e.g. ``SyntaxError: invalid syntax``.
+        line: 1-based line of the error, if known.
+        column: 1-based column of the error, if known.
+        python_version: The Python version that tried to parse the file.
+    """
+
+    file_path: str
+    message: str
+    line: int | None = None
+    column: int | None = None
+    python_version: str = field(default_factory=platform.python_version)

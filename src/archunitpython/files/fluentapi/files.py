@@ -15,6 +15,7 @@ from archunitpython.common.assertion.empty_test import (
     FILE,
     empty_selection,
 )
+from archunitpython.common.assertion.unparsable import unparsable_files
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph, extract_graph_for_sources
 from archunitpython.common.extraction.graph import Graph
@@ -344,6 +345,9 @@ class CycleFreeFileCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        unparsable: list[Violation] = list(
+            unparsable_files(graph, lambda path: matches_all_patterns(path, self._filters))
+        )
         edges = project_edges(graph, per_internal_edge())
 
         # Filter edges to only those involving our filtered files
@@ -361,13 +365,13 @@ class CycleFreeFileCondition(RuleRationaleMixin):
             noun = DEPENDENCY_BETWEEN_FILES if _selected_files(graph, self._filters) else FILE
             empty = empty_selection(True, self._filters, options, noun=noun)
             if empty is not None:
-                return [empty]
+                return [*unparsable, empty]
 
         # One violation per distinct shortest cycle through a file. Every simple cycle
         # could mean thousands of overlapping cycles (and a search that does not end)
         # for a few package imports; these still show every file that is on a cycle.
         cycles = project_shortest_cycles(edges)
-        return gather_cycle_violations(cycles)
+        return [*unparsable, *gather_cycle_violations(cycles)]
 
 
 class DependOnFileCondition(RuleRationaleMixin):
@@ -401,12 +405,17 @@ class DependOnFileCondition(RuleRationaleMixin):
         )
         edges = project_edges(graph, per_internal_edge())
 
-        return gather_depend_on_file_violations(
-            edges,
-            self._subject_filters,
-            self._object_filters,
-            self._is_negated,
-        )
+        return [
+            *unparsable_files(
+                graph, lambda path: matches_all_patterns(path, self._subject_filters)
+            ),
+            *gather_depend_on_file_violations(
+                edges,
+                self._subject_filters,
+                self._object_filters,
+                self._is_negated,
+            ),
+        ]
 
 
 class DependOnExternalModuleCondition(RuleRationaleMixin):
@@ -445,12 +454,17 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
         graph = extract_graph(self._project_path, options=options)
         edges = project_edges(graph, per_external_edge())
 
-        return gather_depend_on_external_module_violations(
-            edges,
-            self._subject_filters,
-            self._module_filters,
-            self._is_negated,
-        )
+        return [
+            *unparsable_files(
+                graph, lambda path: matches_all_patterns(path, self._subject_filters)
+            ),
+            *gather_depend_on_external_module_violations(
+                edges,
+                self._subject_filters,
+                self._module_filters,
+                self._is_negated,
+            ),
+        ]
 
 
 class MatchPatternFileCondition(RuleRationaleMixin):

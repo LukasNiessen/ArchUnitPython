@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from archunitpython.common.assertion.unparsable import unparsable_file
 from archunitpython.common.assertion.violation import Violation
+from archunitpython.common.extraction.graph import ParseError
+from archunitpython.common.extraction.source import UnparsableFileError, parse_source
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
 from archunitpython.common.fluentapi.rule_description import (
@@ -21,7 +24,7 @@ from archunitpython.common.fluentapi.rule_description import (
     written_patterns,
 )
 from archunitpython.common.logging.inspection import debug, debug_enabled
-from archunitpython.common.pattern_matching import matches_pattern_classname
+from archunitpython.common.pattern_matching import matches_pattern, matches_pattern_classname
 from archunitpython.common.regex_factory import RegexFactory
 from archunitpython.common.types import Filter, Pattern
 from archunitpython.metrics.assertion.metric_thresholds import (
@@ -53,8 +56,8 @@ from archunitpython.metrics.calculation.lcom import (
 )
 from archunitpython.metrics.common.types import ClassInfo, MetricComparison
 from archunitpython.metrics.extraction.extract_class_info import (
-    extract_class_info,
-    extract_enhanced_class_info,
+    _extract_class_info,
+    _extract_enhanced_class_info,
 )
 
 
@@ -120,14 +123,28 @@ def _log_metric_value(
     )
 
 
-def _get_filtered_classes(project_path: str | None, filters: list[Filter]) -> list[ClassInfo]:
-    classes = extract_class_info(project_path)
+def _get_filtered_classes(
+    project_path: str | None, filters: list[Filter]
+) -> tuple[list[ClassInfo], list[Violation]]:
+    """Return the selected classes, and a violation for each selected file that does
+    not parse (its classes are unknown, so class-name filters do not apply to it)."""
+    classes, errors = _extract_class_info(project_path)
+    file_filters = [f for f in filters if f.options.target != "classname"]
+    unparsable = _unparsable(errors, file_filters)
     if not filters:
-        return classes
+        return classes, unparsable
     return [
         c
         for c in classes
         if all(matches_pattern_classname(c.name, c.file_path, f) for f in filters)
+    ], unparsable
+
+
+def _unparsable(errors: dict[str, ParseError], filters: list[Filter]) -> list[Violation]:
+    return [
+        unparsable_file(path, error)
+        for path, error in errors.items()
+        if all(matches_pattern(path, f) for f in filters)
     ]
 
 
@@ -238,8 +255,7 @@ class ClassMetricCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes = _get_filtered_classes(self._project_path, self._filters)
-        violations: list[Violation] = []
+        classes, violations = _get_filtered_classes(self._project_path, self._filters)
 
         for cls in classes:
             value = self._metric.calculate(cls)
@@ -329,7 +345,16 @@ class FileMetricCondition(RuleRationaleMixin):
             ):
                 continue
 
-            value = self._metric.calculate_from_file(file_path)
+            calculate_from_tree = getattr(self._metric, "calculate_from_tree", None)
+            if calculate_from_tree is None:
+                value = self._metric.calculate_from_file(file_path)
+            else:
+                try:
+                    _, tree = parse_source(file_path)
+                except UnparsableFileError as unparsable:
+                    violations.append(unparsable_file(file_path, unparsable.error))
+                    continue
+                value = calculate_from_tree(tree)
             _log_metric_value(
                 self._metric,
                 file_path,
@@ -457,8 +482,8 @@ class DistanceCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        files = extract_enhanced_class_info(self._project_path)
-        violations: list[Violation] = []
+        files, errors = _extract_enhanced_class_info(self._project_path)
+        violations = _unparsable(errors, [])
 
         for file_result in files:
             dm = calculate_file_distance_metrics(file_result, files)
@@ -500,8 +525,8 @@ class ZoneCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        files = extract_enhanced_class_info(self._project_path)
-        violations: list[Violation] = []
+        files, errors = _extract_enhanced_class_info(self._project_path)
+        violations = _unparsable(errors, [])
 
         for file_result in files:
             dm = calculate_file_distance_metrics(file_result, files)
@@ -598,8 +623,7 @@ class CustomMetricCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes = _get_filtered_classes(self._project_path, self._filters)
-        violations: list[Violation] = []
+        classes, violations = _get_filtered_classes(self._project_path, self._filters)
 
         for cls in classes:
             value = self._calculation(cls)
@@ -643,8 +667,7 @@ class CustomAssertionCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes = _get_filtered_classes(self._project_path, self._filters)
-        violations: list[Violation] = []
+        classes, violations = _get_filtered_classes(self._project_path, self._filters)
 
         for cls in classes:
             value = self._calculation(cls)

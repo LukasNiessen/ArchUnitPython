@@ -4,7 +4,10 @@ import os
 
 import pytest
 
-from archunitpython.common.assertion.violation import EmptyTestViolation
+from archunitpython.common.assertion.violation import (
+    EmptyTestViolation,
+    UnparsableFileViolation,
+)
 from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.layers.assertion.layer_dependencies import LayerDependencyViolation
 from archunitpython.layers.fluentapi.layers import project_layers
@@ -107,6 +110,37 @@ class TestLayeredArchitecture:
             for v in violations
             if isinstance(v, LayerDependencyViolation)
         ] == [("api", "infra", "routes.py")]
+
+    def test_a_file_in_a_layer_that_does_not_parse_is_reported(self, tmp_path):
+        for relative_path, content in {
+            "app/__init__.py": "",
+            "app/api/__init__.py": "",
+            "app/api/routes.py": "import app.infra.db\n\ndef broken(:\n    pass\n",
+            "app/infra/__init__.py": "",
+            "app/infra/db.py": "",
+            "app/scripts/tool.py": "def broken(:\n    pass\n",
+        }.items():
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+        violations = (
+            project_layers(str(tmp_path))
+            .layer("api")
+            .defined_by_folder("**/api/**")
+            .layer("infra")
+            .defined_by_folder("**/infra/**")
+            .where_layer("api")
+            .may_not_depend_on_layers("infra")
+            .check()
+        )
+
+        # tool.py is in no layer, so this rule does not need it.
+        assert [
+            (type(v).__name__, os.path.basename(v.file_path))
+            for v in violations
+            if isinstance(v, UnparsableFileViolation)
+        ] == [("UnparsableFileViolation", "routes.py")]
 
     def test_layer_violations_format_cleanly(self):
         violations = (

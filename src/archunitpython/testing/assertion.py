@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from archunitpython.common.assertion.violation import EmptyTestViolation, Violation
+from archunitpython.common.assertion.violation import (
+    EmptyTestViolation,
+    UnparsableFileViolation,
+    Violation,
+)
 from archunitpython.common.fluentapi.checkable import Checkable, CheckOptions
 from archunitpython.common.fluentapi.rule_description import RuleDescription
 from archunitpython.testing.common.color_utils import ColorUtils
@@ -83,7 +87,12 @@ def _format_report(
             items.append((lead if index == 0 else indent) + _styled(line, color))
     sections.append("\n".join(items))
 
-    if any(not isinstance(violation, EmptyTestViolation) for violation in violations):
+    # The note is about rules and code; an empty test or a file that does not parse
+    # is neither.
+    if any(
+        not isinstance(violation, (EmptyTestViolation, UnparsableFileViolation))
+        for violation in violations
+    ):
         sections.append(ColorUtils.style(CLOSING_NOTE, "2", color))
     return "\n\n".join(sections)
 

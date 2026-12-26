@@ -11,12 +11,15 @@ Usage:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
+from archunitpython.common.assertion.unparsable import unparsable_files
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
 from archunitpython.common.fluentapi.rule_description import RuleDescription, display_path
+from archunitpython.common.pattern_matching import normalize_path
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.projection.types import MapFunction
 from archunitpython.slices.assertion.admissible_edges import (
@@ -25,6 +28,7 @@ from archunitpython.slices.assertion.admissible_edges import (
     gather_violations,
 )
 from archunitpython.slices.projection.slicing_projections import (
+    _extract_slice,
     compile_slice_pattern,
     slice_by_pattern,
     slice_by_regex,
@@ -203,7 +207,10 @@ class PositiveSliceCondition(RuleRationaleMixin):
         mapper = self._get_mapper()
         edges = project_edges(graph, mapper)
 
-        return gather_positive_violations(edges, rules, contained_nodes, self._coherence_options)
+        return [
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *gather_positive_violations(edges, rules, contained_nodes, self._coherence_options),
+        ]
 
     def _get_mapper(self) -> MapFunction:
         if self._pattern:
@@ -247,7 +254,10 @@ class NegativeSliceCondition(RuleRationaleMixin):
         edges = project_edges(graph, mapper)
 
         forbidden_rule = Rule(source=self._source, target=self._target)
-        return gather_violations(edges, [forbidden_rule])
+        return [
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *gather_violations(edges, [forbidden_rule]),
+        ]
 
     def _get_mapper(self) -> MapFunction:
         if self._pattern:
@@ -257,3 +267,14 @@ class NegativeSliceCondition(RuleRationaleMixin):
         from archunitpython.slices.projection.slicing_projections import identity
 
         return identity()
+
+
+def _in_a_slice(pattern: str | None, regex: re.Pattern[str] | None) -> Callable[[str], bool]:
+    """Return whether a file belongs to a slice of a ``defined_by`` pattern or regex."""
+    if pattern:
+        compiled = compile_slice_pattern(pattern)
+    elif regex:
+        compiled = regex
+    else:
+        return lambda path: True
+    return lambda path: _extract_slice(normalize_path(path), compiled) is not None

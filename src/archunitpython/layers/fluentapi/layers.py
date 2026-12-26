@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from archunitpython.common.assertion.unparsable import unparsable_files
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
@@ -11,6 +12,7 @@ from archunitpython.common.fluentapi.rule_description import (
     compiled_globs,
     describe_filter,
 )
+from archunitpython.common.pattern_matching import matches_any_pattern
 from archunitpython.common.projection.edge_projections import per_internal_edge
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.regex_factory import RegexFactory
@@ -100,13 +102,17 @@ class LayeredArchitecture(RuleRationaleMixin):
             for name, filters in self._layers.items()
             if filters
         ]
+        layer_filters = [f for definition in layer_definitions for f in definition.filters]
 
-        return gather_layer_dependency_violations(
-            edges,
-            layer_definitions,
-            self._allowed_dependencies,
-            self._forbidden_dependencies,
-        )
+        return [
+            *unparsable_files(graph, lambda path: matches_any_pattern(path, layer_filters)),
+            *gather_layer_dependency_violations(
+                edges,
+                layer_definitions,
+                self._allowed_dependencies,
+                self._forbidden_dependencies,
+            ),
+        ]
 
     def _add_layer_filter(self, name: str, filter_: Filter) -> None:
         self._layers.setdefault(name, []).append(filter_)

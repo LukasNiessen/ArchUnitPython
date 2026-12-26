@@ -4,6 +4,7 @@ The goldens use the default analysis; those that need the extended dependencies
 (``CheckOptions(extended_dependencies=True)``) say so.
 """
 
+import platform
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -407,6 +408,27 @@ def test_empty_test_golden_has_no_closing_note():
         "  1. Empty test: no file matches '**/uii/**' (the files this rule checks), "
         "so it checks nothing.\n"
         f"{EMPTY_TEST_GUIDANCE}"
+    )
+
+
+def test_unparsable_file_golden_has_no_closing_note():
+    Path("app/ui/broken.py").write_text(
+        "import app.db.db\n\ndef broken(:\n    pass\n", encoding="utf-8"
+    )
+    rule = (
+        project_files(".").with_name("broken.py").should_not().depend_on_files().in_folder("**/db")
+    )
+
+    assert failure(rule) == (
+        "Found 1 architecture violation(s):\n"
+        "\n"
+        "Rule: files with name 'broken.py' should not depend on files in folder '**/db'\n"
+        f"Compiled: '**/db' = /{glob('**/db')}/\n"
+        "\n"
+        "  1. Unparsable file: this rule cannot check it\n"
+        "     app/ui/broken.py:3:12   SyntaxError: invalid syntax\n"
+        f"     Python {platform.python_version()} cannot parse this file. Run the tests with the "
+        "Python version the project targets, fix the file, or exclude it in .archignore."
     )
 
 

@@ -1,14 +1,19 @@
 """Integration tests for the files fluent API."""
 
 import os
+import platform
 import re
 import shutil
+import sys
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from archunitpython.common.assertion.violation import EmptyTestViolation
+from archunitpython.common.assertion.violation import (
+    EmptyTestViolation,
+    UnparsableFileViolation,
+)
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
 from archunitpython.files.assertion.custom_file_logic import CustomFileViolation
 from archunitpython.files.assertion.cycle_free import ViolatingCycle
@@ -143,6 +148,113 @@ def _write(root: Path, files: dict[str, str]) -> None:
         path.write_text(content, encoding="utf-8")
 
 
+class TestUnparsableFiles:
+    """A file that a rule has to analyse but that does not parse fails the rule."""
+
+    BROKEN = "import app.db.db\n\ndef broken(:\n    pass\n"
+
+    def _project(self, root: Path, view: str = BROKEN) -> str:
+        _write(
+            root,
+            {
+                "app/__init__.py": "",
+                "app/db/__init__.py": "",
+                "app/db/db.py": "",
+                "app/ui/__init__.py": "",
+                "app/ui/orders.py": "import app.db.db\n",
+                "app/ui/view.py": view,
+            },
+        )
+        return str(root)
+
+    def test_a_dependency_rule_reports_a_file_it_checks_that_does_not_parse(self, tmp_path):
+        rule = (
+            project_files(self._project(tmp_path))
+            .in_folder("**/ui")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/db")
+        )
+
+        violations = rule.check()
+
+        assert [type(v) for v in violations] == [UnparsableFileViolation, ViolatingFileDependency]
+        unparsable = violations[0]
+        assert isinstance(unparsable, UnparsableFileViolation)
+        assert unparsable.file_path == f"{tmp_path.as_posix()}/app/ui/view.py"
+        assert unparsable.message.startswith("SyntaxError: ")
+        assert (unparsable.line, unparsable.column) == (3, 12)
+        assert unparsable.python_version == platform.python_version()
+
+    def test_files_the_rule_does_not_check_are_not_reported(self, tmp_path):
+        rule = (
+            project_files(self._project(tmp_path))
+            .in_folder("**/ui")
+            .with_name("orders.py")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/db")
+        )
+
+        assert [type(v) for v in rule.check()] == [ViolatingFileDependency]
+
+    @pytest.mark.parametrize(
+        "rule_for",
+        [
+            lambda files: files.should().have_no_cycles(),
+            lambda files: files.should_not().depend_on_external_modules().matching("os"),
+            lambda files: files.should().depend_on_external_modules().matching("os"),
+            lambda files: files.should().depend_on_files().in_folder("**/db"),
+        ],
+        ids=["cycles", "external", "external allow-list", "only depend on"],
+    )
+    def test_every_dependency_rule_reports_it(self, tmp_path, rule_for):
+        rule = rule_for(project_files(self._project(tmp_path)).in_folder("**/ui"))
+
+        violations = rule.check()
+
+        assert violations
+        assert isinstance(violations[0], UnparsableFileViolation)
+
+    def test_archignore_excludes_the_file(self, tmp_path):
+        root = self._project(tmp_path)
+        (tmp_path / ".archignore").write_text("app/ui/view.py\n", encoding="utf-8")
+        rule = (
+            project_files(root).in_folder("**/ui").should_not().depend_on_files().in_folder("**/db")
+        )
+
+        assert [type(v) for v in rule.check()] == [ViolatingFileDependency]
+
+    @pytest.mark.parametrize(
+        ("source", "since"),
+        [
+            # PEP 758: except without parentheses, Python 3.14.
+            (
+                "import app.db.db\ntry:\n    pass\nexcept ValueError, TypeError:\n    pass\n",
+                (3, 14),
+            ),
+            # PEP 810: lazy imports, Python 3.15.
+            ("lazy import app.db.db\n", (3, 15)),
+        ],
+        ids=["PEP 758", "PEP 810"],
+    )
+    def test_newer_syntax_is_analysed_by_a_python_that_parses_it(self, tmp_path, source, since):
+        rule = (
+            project_files(self._project(tmp_path, view=source))
+            .with_name("view.py")
+            .should_not()
+            .depend_on_files()
+            .in_folder("**/db")
+        )
+
+        violations = rule.check()
+
+        if sys.version_info >= since:
+            assert [type(v) for v in violations] == [ViolatingFileDependency]
+        else:
+            assert [type(v) for v in violations] == [UnparsableFileViolation]
+
+
 class TestDependOnExternalModules:
     def setup_method(self):
         clear_graph_cache()
@@ -197,10 +309,7 @@ class TestDependOnExternalModules:
             },
         )
         rule = (
-            project_files(str(tmp_path))
-            .should()
-            .depend_on_external_modules()
-            .matching("requests")
+            project_files(str(tmp_path)).should().depend_on_external_modules().matching("requests")
         )
         violations = rule.check()
         dep_violations = [v for v in violations if isinstance(v, ViolatingExternalModuleDependency)]
@@ -217,10 +326,7 @@ class TestDependOnExternalModules:
             },
         )
         rule = (
-            project_files(str(tmp_path))
-            .should()
-            .depend_on_external_modules()
-            .matching("pydantic")
+            project_files(str(tmp_path)).should().depend_on_external_modules().matching("pydantic")
         )
         violations = rule.check()
         assert [
