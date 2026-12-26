@@ -5,8 +5,13 @@ import re
 
 import pytest
 
+from archunitpython.common.assertion.violation import (
+    EmptyTestViolation,
+    UnparsableFileViolation,
+)
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
 from archunitpython.common.extraction.graph import Edge
+from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.projection.types import ProjectedEdge
 from archunitpython.slices.assertion.admissible_edges import (
     CoherenceOptions,
@@ -24,6 +29,7 @@ from archunitpython.slices.projection.slicing_projections import (
 )
 from archunitpython.slices.uml.export_diagram import export_diagram
 from archunitpython.slices.uml.generate_rules import Rule, generate_rule
+from archunitpython.testing.assertion import format_violations
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "fixtures", "sample_project"
@@ -295,7 +301,7 @@ class TestSlicesFluentAPI:
         assert edge_violations[0].projected_edge.source_label == "services"
         assert edge_violations[0].projected_edge.target_label == "models"
 
-    def test_slice_definition_matching_no_file_passes_as_before(self):
+    def test_slice_definition_matching_no_file_is_an_empty_test(self):
         rules = [
             project_slices(FIXTURES_DIR)
             .defined_by("nowhere/(**)/")
@@ -308,10 +314,14 @@ class TestSlicesFluentAPI:
         ]
 
         for rule in rules:
-            assert rule.check() == []
+            violations = rule.check()
+            assert [(type(v), v.role) for v in violations] == [
+                (EmptyTestViolation, "the files this rule slices")
+            ]
+            assert rule.check(CheckOptions(allow_empty_tests=True)) == []
 
     @pytest.mark.parametrize("pattern", ["**/", "sample_project/*/*.py", "sample_project/"])
-    def test_slice_pattern_without_a_group_names_no_slice_as_before(self, pattern):
+    def test_slice_pattern_without_a_group_names_no_slice_and_is_an_empty_test(self, pattern):
         rule = (
             project_slices(FIXTURES_DIR)
             .defined_by(pattern)
@@ -319,9 +329,9 @@ class TestSlicesFluentAPI:
             .contain_dependency("controllers", "services")
         )
 
-        assert rule.check() == []
+        assert [type(v) for v in rule.check()] == [EmptyTestViolation]
 
-    def test_slice_regex_without_a_group_names_no_slice_as_before(self):
+    def test_slice_regex_without_a_group_names_no_slice_and_is_an_empty_test(self):
         rule = (
             project_slices(FIXTURES_DIR)
             .defined_by_regex(re.compile(r"/sample_project/[^/]+/"))
@@ -329,7 +339,50 @@ class TestSlicesFluentAPI:
             .contain_dependency("controllers", "services")
         )
 
-        assert rule.check() == []
+        assert [type(v) for v in rule.check()] == [EmptyTestViolation]
+
+    def test_a_slice_name_without_files_is_an_empty_test(self):
+        rule = (
+            project_slices(FIXTURES_DIR)
+            .defined_by("sample_project/(**)/")
+            .should_not()
+            .contain_dependency("controllers", "servicez")
+        )
+
+        violations = rule.check()
+
+        assert [(type(v), v.role) for v in violations] == [
+            (EmptyTestViolation, "the files of slice 'servicez'")
+        ]
+        assert (
+            "Empty test: no file matches 'sample_project/(**)/' (the files of slice "
+            "'servicez'), so it checks nothing."
+        ) in format_violations(violations, color=False)
+
+    def test_a_file_in_a_slice_that_does_not_parse_is_reported(self, tmp_path):
+        for relative_path, content in {
+            "features/cart/__init__.py": "",
+            "features/cart/view.py": "import features.billing.api\n\ndef broken(:\n    pass\n",
+            "features/billing/__init__.py": "",
+            "features/billing/api.py": "",
+            "tools/script.py": "def broken(:\n    pass\n",
+        }.items():
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        clear_graph_cache()
+
+        violations = (
+            project_slices(str(tmp_path))
+            .defined_by("features/(**)/**")
+            .should_not()
+            .contain_dependency("cart", "billing")
+            .check()
+        )
+
+        # script.py is in no slice, so this rule does not need it.
+        assert [os.path.basename(v.file_path) for v in violations] == ["view.py"]
+        assert isinstance(violations[0], UnparsableFileViolation)
 
     def test_rule_sentences(self):
         puml_path = os.path.join(FIXTURES_DIR, "architecture.puml")

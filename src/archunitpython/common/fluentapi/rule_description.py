@@ -20,6 +20,7 @@ _QUALIFIERS = {
     "path": "in path",
     "path-no-filename": "in folder",
     "classname": "matching",
+    "module": "matching",
 }
 
 _EXPECTATIONS = {
@@ -27,6 +28,7 @@ _EXPECTATIONS = {
     "path": "be in path",
     "path-no-filename": "be in folder",
     "classname": "match",
+    "module": "match",
 }
 
 _COMPARISONS = {

@@ -4,7 +4,11 @@ import os
 
 import pytest
 
-from archunitpython.common.assertion.violation import EmptyTestViolation
+from archunitpython.common.assertion.violation import (
+    EmptyTestViolation,
+    UnparsableFileViolation,
+)
+from archunitpython.common.error.errors import UserError
 from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.layers.assertion.layer_dependencies import LayerDependencyViolation
 from archunitpython.layers.fluentapi.layers import project_layers
@@ -76,6 +80,69 @@ class TestLayeredArchitecture:
         assert layer_violations[0].source_layer == "services"
         assert layer_violations[0].target_layer == "models"
 
+    def test_readme_folder_globs_put_files_directly_in_the_folder_into_the_layer(
+        self, tmp_path
+    ):
+        # '**/api/**' used to need a subfolder, so api/routes.py was in no layer.
+        for relative_path, content in {
+            "app/__init__.py": "",
+            "app/api/__init__.py": "",
+            "app/api/routes.py": "import app.infra.db\n",
+            "app/infra/__init__.py": "",
+            "app/infra/db.py": "",
+        }.items():
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+        violations = (
+            project_layers(str(tmp_path))
+            .layer("api")
+            .defined_by_folder("**/api/**")
+            .layer("infra")
+            .defined_by_folder("**/infra/**")
+            .where_layer("api")
+            .may_not_depend_on_layers("infra")
+            .check()
+        )
+
+        assert [
+            (v.source_layer, v.target_layer, os.path.basename(v.dependency.source_label))
+            for v in violations
+            if isinstance(v, LayerDependencyViolation)
+        ] == [("api", "infra", "routes.py")]
+
+    def test_a_file_in_a_layer_that_does_not_parse_is_reported(self, tmp_path):
+        for relative_path, content in {
+            "app/__init__.py": "",
+            "app/api/__init__.py": "",
+            "app/api/routes.py": "import app.infra.db\n\ndef broken(:\n    pass\n",
+            "app/infra/__init__.py": "",
+            "app/infra/db.py": "",
+            "app/scripts/tool.py": "def broken(:\n    pass\n",
+        }.items():
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+        violations = (
+            project_layers(str(tmp_path))
+            .layer("api")
+            .defined_by_folder("**/api/**")
+            .layer("infra")
+            .defined_by_folder("**/infra/**")
+            .where_layer("api")
+            .may_not_depend_on_layers("infra")
+            .check()
+        )
+
+        # tool.py is in no layer, so this rule does not need it.
+        assert [
+            (type(v).__name__, os.path.basename(v.file_path))
+            for v in violations
+            if isinstance(v, UnparsableFileViolation)
+        ] == [("UnparsableFileViolation", "routes.py")]
+
     def test_layer_violations_format_cleanly(self):
         violations = (
             _sample_layers()
@@ -101,7 +168,7 @@ class TestLayeredArchitecture:
         with pytest.raises(ValueError):
             rule.because("")
 
-    def test_empty_layers_are_not_an_empty_test_as_before(self):
+    def test_a_layer_pattern_that_matches_no_file_is_an_empty_test(self):
         violations = (
             _sample_layers()
             .layer("legacy")
@@ -117,21 +184,42 @@ class TestLayeredArchitecture:
             .check()
         )
 
-        assert not [v for v in violations if isinstance(v, EmptyTestViolation)]
-        assert violations == []
+        assert [(type(v), v.role) for v in violations] == [
+            (EmptyTestViolation, "the files of layer 'legacy'"),
+            (EmptyTestViolation, "the files of layer 'gateways'"),
+        ]
+        assert (
+            "Empty test: no file matches '**/legacy*' (the files of layer 'legacy'), "
+            "so it checks nothing."
+        ) in format_violations(violations, color=False)
 
-    def test_empty_target_layers_are_not_reported(self):
-        # Keeping a layer away from one with no files yet still protects.
+    def test_a_typo_in_a_target_layer_is_an_empty_test(self):
         violations = (
             _sample_layers()
-            .layer("legacy")
-            .defined_by_folder("**/legacy*")
+            .layer("repositories")
+            .defined_by_folder("**/repositoriez/**")
             .where_layer("controllers")
-            .may_not_depend_on_layers("legacy")
+            .may_not_depend_on_layers("repositories")
             .check()
         )
 
-        assert violations == []
+        assert [type(v) for v in violations] == [EmptyTestViolation]
+
+    def test_every_pattern_of_a_layer_must_match_a_file(self):
+        violations = (
+            project_layers(FIXTURES_DIR)
+            .layer("controllers")
+            .defined_by_folder("**/controllers*")
+            .layer("services")
+            .defined_by_folder("**/services*")
+            .layer("services")
+            .defined_by_folder("**/servicez*")
+            .where_layer("controllers")
+            .may_only_depend_on_layers("services")
+            .check()
+        )
+
+        assert [v.filters[0].source for v in violations] == ["**/servicez*"]
 
     def test_empty_layers_can_be_allowed(self):
         violations = (
@@ -161,12 +249,23 @@ class TestLayeredArchitecture:
         ],
         ids=["one", "several"],
     )
-    def test_undefined_layers_have_no_files_as_before(self, rule, undefined):
+    def test_undefined_layers_are_an_error(self, rule, undefined):
         architecture = rule(_sample_layers())
 
-        assert architecture.check() == []
+        with pytest.raises(UserError) as raised:
+            architecture.check(CheckOptions(allow_empty_tests=True))
+
         for name in undefined:
+            assert f"'{name}'" in str(raised.value)
             assert f"layer '{name}' (not defined)" in architecture._describe().sentence
+
+    def test_an_undefined_layer_error_suggests_a_defined_one(self):
+        architecture = (
+            _sample_layers().where_layer("controllers").may_only_depend_on_layers("servises")
+        )
+
+        with pytest.raises(UserError, match=r"'servises' \(did you mean 'services'\?\)"):
+            architecture.check()
 
     def test_rule_sentence_names_layers_with_their_patterns_once(self):
         rule = (

@@ -2,7 +2,7 @@
 
 Locations are recorded by default. Most dependency forms here are found only with
 ``CheckOptions(extended_dependencies=True)``; ``TestDefaultDependencies`` pins what
-the default analysis finds, which is what earlier versions found.
+the default analysis finds.
 """
 
 import os
@@ -121,16 +121,36 @@ class TestImportLocations:
         assert edge.locations == (location,)
 
     @pytest.mark.parametrize("options", [None, EXTENDED], ids=["default", "extended"])
-    def test_file_with_a_byte_order_mark_is_skipped_as_before(self, project, options):
-        # The byte order mark is not valid Python source for ast.parse, so such a
-        # file has no dependencies, as in earlier versions; it is still a file.
+    def test_file_with_a_byte_order_mark_is_analysed(self, project, options):
+        # Editors on Windows often save UTF-8 with a byte order mark; Python runs it.
         (project / "app/ui/view.py").write_bytes(b"\xef\xbb\xbfimport app.db.db\n")
+
+        edge = edges_from(project, "app/ui/view.py", options)["app/db/db.py"]
+
+        assert edge.locations == (ImportLocation(1, 1, "import app.db.db"),)
+
+    def test_file_with_a_coding_declaration_is_decoded_with_it(self, project):
+        (project / "app/ui/view.py").write_bytes(
+            '# -*- coding: latin-1 -*-\nx = "\u00e9"; import app.db.db\n'.encode("latin-1")
+        )
+
+        edge = edges_from(project, "app/ui/view.py")["app/db/db.py"]
+
+        assert edge.locations == (ImportLocation(2, 10, "import app.db.db"),)
+
+    @pytest.mark.parametrize("options", [None, EXTENDED], ids=["default", "extended"])
+    def test_a_file_that_does_not_parse_is_marked_on_its_self_edge(self, project, options):
+        write(project, "app/ui/view.py", "import app.db.db\n\ndef broken(:\n    pass\n")
 
         graph = extract_graph(str(project), options=options)
 
-        assert edges_from(project, "app/ui/view.py", options) == {}
         view = str(project / "app/ui/view.py").replace("\\", "/")
-        assert any(edge.source == edge.target == view for edge in graph)
+        edges = [edge for edge in graph if edge.source == view]
+        assert [edge.target for edge in edges] == [view]
+        error = edges[0].parse_error
+        assert error is not None
+        assert error.message.startswith("SyntaxError: ")
+        assert (error.line, error.column) == (3, 12)
 
     def test_backslash_continuation_is_joined(self, project):
         write(project, "app/ui/view.py", "from app.db.db import \\\n    query\n")
@@ -427,7 +447,7 @@ class TestAttributeReferences:
 
 
 class TestCyclesThroughFormerLoopholes:
-    """Extended: cycles that only the extended dependencies reveal."""
+    """Cycles that earlier versions missed; some need the extended dependencies."""
 
     def _cycles(self, root, options=EXTENDED):
         violations = project_files(str(root)).should().have_no_cycles().check(options)
@@ -465,21 +485,49 @@ class TestCyclesThroughFormerLoopholes:
                 "app/pkg/b.py": "from app import a\n",
             },
             {
-                "app/a.py": 'import importlib as il\n\nb = il.import_module("app.b")\n',
-                "app/b.py": "from app import a\n",
+                "app/ring/__init__.py": "",
+                "app/ring/ring1.py": "from app.ring import ring2\n",
+                "app/ring/ring2.py": "from . import ring3\n",
+                "app/ring/ring3.py": "import app.ring.ring4\n",
+                "app/ring/ring4.py": "from app.ring.ring1 import one\n",
             },
         ],
-        ids=["lazy import", "from package import module", "aliased importlib"],
+        ids=["lazy import", "from package import module", "ring of mixed forms"],
     )
-    def test_without_the_option_these_cycles_are_not_found_as_before(self, project, files):
+    def test_the_default_analysis_finds_cycles_through_from_package_import_module(
+        self, project, files
+    ):
         for relative_path, content in files.items():
             write(project, relative_path, content)
 
+        assert len(self._cycles(project, options=None)) == 1
+
+    def test_without_the_option_a_cycle_through_aliased_importlib_is_not_found(self, project):
+        write(project, "app/a.py", 'import importlib as il\n\nb = il.import_module("app.b")\n')
+        write(project, "app/b.py", "from app import a\n")
+
         assert self._cycles(project, options=None) == []
+
+    def test_a_package_that_reexports_a_module_using_a_sibling_is_no_cycle(self, project):
+        # service.py imports its sibling module through the package, which
+        # re-exports service.py: no cycle, since service.py depends on
+        # repository.py, not on the package's __init__.py.
+        write(project, "shop/__init__.py", "")
+        write(project, "shop/inventory/__init__.py", "from .service import InventoryService\n")
+        write(project, "shop/inventory/repository.py", "STOCK = {}\n")
+        write(
+            project,
+            "shop/inventory/service.py",
+            "from shop.inventory import repository\n\n\nclass InventoryService:\n"
+            "    repo = repository\n",
+        )
+
+        assert self._cycles(project, options=None) == []
+        assert self._cycles(project) == []
 
 
 class TestDefaultDependencies:
-    """Without the option, the extractor finds what earlier versions found."""
+    """What the extractor finds without the extended dependencies."""
 
     @pytest.mark.parametrize(
         ("source", "targets"),
@@ -530,28 +578,45 @@ class TestDefaultDependencies:
         }
 
     @pytest.mark.parametrize(
-        ("statement", "extended_targets"),
+        ("statement", "targets"),
         [
             ("from app.db import db", {"app/db/db.py"}),
             ("from ..db import db", {"app/db/db.py"}),
             ("from app.db import db, SETTING", {"app/db/db.py", "app/db/__init__.py"}),
+            ("from app.db import SETTING", {"app/db/__init__.py"}),
+            ("from app.db import *", {"app/db/__init__.py"}),
         ],
     )
-    def test_from_package_import_module_depends_on_the_package(
-        self, project, statement, extended_targets
-    ):
+    def test_from_package_import_module_depends_on_the_module(self, project, statement, targets):
+        # As for `import app.db.db`, and as import-linter and grimp count it.
         write(project, "app/db/__init__.py", "SETTING = 1\n")
         write(project, "app/ui/view.py", statement + "\n")
 
         edges = edges_from(project, "app/ui/view.py")
 
-        assert set(edges) == {"app/db/__init__.py"}
-        assert edges["app/db/__init__.py"].locations == (ImportLocation(1, 1, statement),)
-        assert set(edges_from(project, "app/ui/view.py", EXTENDED)) == extended_targets
+        assert set(edges) == targets
+        for target in targets:
+            assert edges[target].locations == (ImportLocation(1, 1, statement),)
+        assert set(edges_from(project, "app/ui/view.py", EXTENDED)) == targets
+
+    def test_from_package_import_subpackage_depends_on_the_subpackage(self, project):
+        write(project, "app/ui/view.py", "from app import db\n")
+
+        assert set(edges_from(project, "app/ui/view.py")) == {"app/db/__init__.py"}
+
+    def test_from_package_import_matches_names_exactly(self, project):
+        # On macOS and Windows a file named Db.py would also be found for `db`.
+        write(project, "app/db/__init__.py", "Db = 1\n")
+        write(project, "app/ui/view.py", "from app.db import Db\n")
+
+        assert set(edges_from(project, "app/ui/view.py")) == {"app/db/__init__.py"}
 
     def test_options_do_not_share_cached_graphs(self, project):
-        write(project, "app/ui/view.py", "from app.db import db\n")
+        write(project, "app/ui/view.py", "import app\n\n\ndef run():\n    app.db.db.query()\n")
 
-        assert set(edges_from(project, "app/ui/view.py")) == {"app/db/__init__.py"}
-        assert set(edges_from(project, "app/ui/view.py", EXTENDED)) == {"app/db/db.py"}
-        assert set(edges_from(project, "app/ui/view.py")) == {"app/db/__init__.py"}
+        assert set(edges_from(project, "app/ui/view.py")) == {"app/__init__.py"}
+        assert set(edges_from(project, "app/ui/view.py", EXTENDED)) == {
+            "app/__init__.py",
+            "app/db/db.py",
+        }
+        assert set(edges_from(project, "app/ui/view.py")) == {"app/__init__.py"}

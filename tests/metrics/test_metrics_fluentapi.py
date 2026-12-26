@@ -7,11 +7,17 @@ from uuid import uuid4
 
 import pytest
 
+from archunitpython.common.assertion.violation import (
+    EmptyTestViolation,
+    UnparsableFileViolation,
+)
+from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.metrics.assertion.metric_thresholds import (
     FileCountViolation,
     MetricViolation,
 )
 from archunitpython.metrics.fluentapi.metrics import metrics
+from archunitpython.testing.assertion import format_violations
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "fixtures", "metrics_project"
@@ -201,10 +207,23 @@ class TestMetricsEmptySelection:
         ],
         ids=["class", "lcom", "file", "custom", "custom assertion"],
     )
-    def test_metric_rules_with_an_empty_selection_pass_as_before(self, rule_for):
+    def test_metric_rules_report_an_empty_selection(self, rule_for):
         rule = rule_for(metrics(FIXTURES_DIR).in_folder("**/nonexistent"))
 
-        assert rule.check() == []
+        violations = rule.check()
+
+        assert [type(v) for v in violations] == [EmptyTestViolation]
+        assert rule.check(CheckOptions(allow_empty_tests=True)) == []
+
+    def test_class_rules_on_files_without_classes_report_no_class(self, tmp_path):
+        (tmp_path / "helpers.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+
+        violations = metrics(str(tmp_path)).count().method_count().should_be_below(5).check()
+
+        assert [(type(v), v.noun) for v in violations] == [(EmptyTestViolation, "class")]
+        assert "Empty test: this rule found no classes to check, so it checks nothing." in (
+            format_violations(violations, color=False)
+        )
 
 
 class TestDistanceFilters:
@@ -253,9 +272,7 @@ class TestDistanceFilters:
 
 
 class TestByteOrderMark:
-    def test_files_with_a_byte_order_mark_are_read_as_before(self, tmp_path):
-        # Python's parser rejects the decoded byte order mark, so classes in such a
-        # file are not found, and the first line counts as code.
+    def test_files_with_a_byte_order_mark_are_measured(self, tmp_path):
         (tmp_path / "model.py").write_bytes(
             b"\xef\xbb\xbf# model\nclass Model:\n    def save(self):\n        pass\n"
         )
@@ -263,11 +280,53 @@ class TestByteOrderMark:
 
         methods = selected.method_count().should_be_below(1).check()
         classes = selected.classes().should_be_below(1).check()
-        lines = selected.lines_of_code().should_be_below(3).check()
+        lines = selected.lines_of_code().should_be_below(1).check()
 
-        assert methods == []
-        assert classes == []
-        assert [v.metric_value for v in lines] == [4.0]
+        assert [v.metric_value for v in methods] == [1.0]
+        assert [v.metric_value for v in classes] == [1.0]
+        # The first line is a comment, not code.
+        assert [v.metric_value for v in lines] == [3.0]
+
+
+class TestUnparsableFiles:
+    BROKEN = "class Model:\n    def save(self):\n        pass\n\ndef broken(:\n    pass\n"
+
+    @pytest.mark.parametrize(
+        "rule_for",
+        [
+            lambda selected: selected.count().method_count().should_be_below(10),
+            lambda selected: selected.lcom().lcom96b().should_be_below(1),
+            lambda selected: selected.custom_metric("m", "d", lambda c: 0).should_be_below(1),
+            lambda selected: selected.count().statements().should_be_below(100),
+            lambda selected: selected.distance().abstractness().should_be_below(2),
+            lambda selected: selected.distance().not_in_zone_of_pain(),
+        ],
+        ids=["class count", "lcom", "custom", "statements", "distance", "zone"],
+    )
+    def test_metric_rules_report_a_file_they_measure_that_does_not_parse(
+        self, tmp_path, rule_for
+    ):
+        (tmp_path / "model.py").write_text(self.BROKEN, encoding="utf-8")
+
+        violations = rule_for(metrics(str(tmp_path))).check()
+
+        assert [type(v) for v in violations] == [UnparsableFileViolation]
+        assert (violations[0].line, violations[0].column) == (5, 12)
+
+    def test_class_name_filters_do_not_hide_a_file_that_does_not_parse(self, tmp_path):
+        (tmp_path / "model.py").write_text(self.BROKEN, encoding="utf-8")
+        selected = metrics(str(tmp_path)).for_classes_matching("Model")
+
+        violations = selected.count().method_count().should_be_below(10).check()
+
+        assert [type(v) for v in violations] == [UnparsableFileViolation]
+
+    def test_lines_of_code_do_not_need_the_file_to_parse(self, tmp_path):
+        (tmp_path / "model.py").write_text(self.BROKEN, encoding="utf-8")
+
+        violations = metrics(str(tmp_path)).count().lines_of_code().should_be_below(2).check()
+
+        assert [v.metric_value for v in violations] == [5.0]
 
 
 class TestMetricRuleSentences:

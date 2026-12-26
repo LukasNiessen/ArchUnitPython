@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import difflib
+
+from archunitpython.common.assertion.empty_test import empty_selection
+from archunitpython.common.assertion.unparsable import unparsable_files
 from archunitpython.common.assertion.violation import Violation
-from archunitpython.common.extraction.extract_graph import extract_graph
+from archunitpython.common.error.errors import UserError
+from archunitpython.common.extraction.extract_graph import analysed_files, extract_graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
 from archunitpython.common.fluentapi.rule_description import (
@@ -11,6 +16,7 @@ from archunitpython.common.fluentapi.rule_description import (
     compiled_globs,
     describe_filter,
 )
+from archunitpython.common.pattern_matching import matches_any_pattern, matches_pattern
 from archunitpython.common.projection.edge_projections import per_internal_edge
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.regex_factory import RegexFactory
@@ -93,6 +99,7 @@ class LayeredArchitecture(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
+        self._fail_on_undefined_layers()
         graph = extract_graph(self._project_path, options=options)
         edges = project_edges(graph, per_internal_edge())
         layer_definitions = [
@@ -100,12 +107,52 @@ class LayeredArchitecture(RuleRationaleMixin):
             for name, filters in self._layers.items()
             if filters
         ]
+        layer_filters = [f for definition in layer_definitions for f in definition.filters]
 
-        return gather_layer_dependency_violations(
-            edges,
-            layer_definitions,
-            self._allowed_dependencies,
-            self._forbidden_dependencies,
+        # A pattern that matches no file, usually a typo, leaves its layer without
+        # the files it was meant to have, and the rules on that layer check nothing.
+        files = analysed_files(self._project_path, options=options)
+        empty = [
+            violation
+            for definition in layer_definitions
+            for filter_ in definition.filters
+            if (
+                violation := empty_selection(
+                    not any(matches_pattern(f, filter_) for f in files),
+                    [filter_],
+                    options,
+                    role=f"the files of layer '{definition.name}'",
+                )
+            )
+            is not None
+        ]
+
+        return [
+            *unparsable_files(graph, lambda path: matches_any_pattern(path, layer_filters)),
+            *empty,
+            *gather_layer_dependency_violations(
+                edges,
+                layer_definitions,
+                self._allowed_dependencies,
+                self._forbidden_dependencies,
+            ),
+        ]
+
+    def _fail_on_undefined_layers(self) -> None:
+        """Raise for layers that rules use but no ``.layer(...).defined_by...`` defines."""
+        undefined = [name for name in self._layer_names() if not self._layers.get(name)]
+        if not undefined:
+            return
+        defined = [name for name, filters in self._layers.items() if filters]
+        details = []
+        for name in undefined:
+            close = difflib.get_close_matches(name, defined, n=1)
+            details.append(f"'{name}'" + (f" (did you mean '{close[0]}'?)" if close else ""))
+        raise UserError(
+            f"{'Layer' if len(undefined) == 1 else 'Layers'} {', '.join(details)} "
+            f"{'is' if len(undefined) == 1 else 'are'} used in this rule but not defined. "
+            "Define each layer with .layer(name).defined_by(...) or "
+            ".defined_by_folder(...)."
         )
 
     def _add_layer_filter(self, name: str, filter_: Filter) -> None:

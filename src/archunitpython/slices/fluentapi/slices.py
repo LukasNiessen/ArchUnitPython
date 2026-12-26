@@ -11,12 +11,17 @@ Usage:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
+from archunitpython.common.assertion.empty_test import empty_selection
+from archunitpython.common.assertion.unparsable import unparsable_files
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import extract_graph
+from archunitpython.common.extraction.graph import Graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
 from archunitpython.common.fluentapi.rule_description import RuleDescription, display_path
+from archunitpython.common.pattern_matching import normalize_path
 from archunitpython.common.projection.project_edges import project_edges
 from archunitpython.common.projection.types import MapFunction
 from archunitpython.slices.assertion.admissible_edges import (
@@ -25,6 +30,7 @@ from archunitpython.slices.assertion.admissible_edges import (
     gather_violations,
 )
 from archunitpython.slices.projection.slicing_projections import (
+    _extract_slice,
     compile_slice_pattern,
     slice_by_pattern,
     slice_by_regex,
@@ -198,12 +204,18 @@ class PositiveSliceCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        empty = _empty_slices(graph, self._pattern, self._regex, (), options)
+        if empty:
+            return empty
         rules, contained_nodes = generate_rule(self._puml_content)
 
         mapper = self._get_mapper()
         edges = project_edges(graph, mapper)
 
-        return gather_positive_violations(edges, rules, contained_nodes, self._coherence_options)
+        return [
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *gather_positive_violations(edges, rules, contained_nodes, self._coherence_options),
+        ]
 
     def _get_mapper(self) -> MapFunction:
         if self._pattern:
@@ -242,12 +254,20 @@ class NegativeSliceCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        empty = _empty_slices(
+            graph, self._pattern, self._regex, (self._source, self._target), options
+        )
+        if empty:
+            return empty
 
         mapper = self._get_mapper()
         edges = project_edges(graph, mapper)
 
         forbidden_rule = Rule(source=self._source, target=self._target)
-        return gather_violations(edges, [forbidden_rule])
+        return [
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *gather_violations(edges, [forbidden_rule]),
+        ]
 
     def _get_mapper(self) -> MapFunction:
         if self._pattern:
@@ -257,3 +277,51 @@ class NegativeSliceCondition(RuleRationaleMixin):
         from archunitpython.slices.projection.slicing_projections import identity
 
         return identity()
+
+
+def _in_a_slice(pattern: str | None, regex: re.Pattern[str] | None) -> Callable[[str], bool]:
+    """Return whether a file belongs to a slice of a ``defined_by`` pattern or regex."""
+    slice_of = _slice_of(pattern, regex)
+    return lambda path: slice_of(path) is not None
+
+
+def _slice_of(pattern: str | None, regex: re.Pattern[str] | None) -> Callable[[str], str | None]:
+    """Return the function that names the slice of a file, None if it is in none."""
+    if pattern:
+        compiled = compile_slice_pattern(pattern)
+    elif regex:
+        compiled = regex
+    else:
+        return lambda path: path
+    return lambda path: _extract_slice(normalize_path(path), compiled)
+
+
+def _empty_slices(
+    graph: Graph,
+    pattern: str | None,
+    regex: re.Pattern[str] | None,
+    slice_names: tuple[str, ...],
+    options: CheckOptions | None,
+) -> list[Violation]:
+    """Return empty tests for a slicing that puts no file in a slice, and for each of
+    the named slices without files; a typo in either makes the rule check nothing."""
+    slice_of = _slice_of(pattern, regex)
+    slices = {
+        name
+        for edge in graph
+        if edge.source == edge.target and (name := slice_of(edge.source)) is not None
+    }
+    definition: list[object] = [pattern if pattern else regex] if pattern or regex else []
+    empty = empty_selection(not slices, definition, options, role="the files this rule slices")
+    if empty is not None:
+        return [empty]
+    return [
+        violation
+        for name in dict.fromkeys(slice_names)
+        if (
+            violation := empty_selection(
+                name not in slices, definition, options, role=f"the files of slice '{name}'"
+            )
+        )
+        is not None
+    ]

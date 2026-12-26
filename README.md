@@ -405,6 +405,15 @@ def test_domain_does_not_import_requests():
     assert_passes(rule)
 ```
 
+`matching()` takes a dotted module name: `"requests"` matches `import requests`
+and `from requests.adapters import HTTPAdapter`, but not `import grequests`.
+`*` stays within one dotted segment (`"requests*"` also matches
+`requests_toolbelt`), and a compiled regex is searched in the module name.
+
+`should().depend_on_external_modules().matching(...)` is an allow-list: files may
+use only the listed packages, and always the standard library. To keep code away
+from a standard library module, forbid it with `should_not()`.
+
 ### TYPE_CHECKING-aware Analysis
 
 ```python
@@ -425,6 +434,12 @@ def test_type_only_dependencies_do_not_count_as_runtime_coupling():
 
 ArchUnitPython detects string-based dynamic imports such as `importlib.import_module("my_app.adapters.sql")` and `__import__("my_app.adapters.sql")`.
 
+`from my_app.adapters import sql, connect` is resolved name by name: a name that
+is a submodule or subpackage (`sql`) is a dependency on that module only, like
+`import my_app.adapters.sql`; any other name (`connect`, or `*`) is a dependency
+on the package's `__init__.py`. Names must match file and folder names exactly,
+as for Python's import system.
+
 #### Extended dependencies
 
 With `CheckOptions(extended_dependencies=True)`, ArchUnitPython also finds
@@ -437,12 +452,6 @@ default because rules that pass without it can fail with it:
   `fromlist` and `level`; `runpy.run_module(...)` and `pkgutil.resolve_name(...)`.
 - Attribute chains through imported names, such as
   `my_app.adapters.sql.connect()` after `import my_app`.
-- `from my_app.adapters import sql, connect` resolved name by name: a name that
-  is a submodule or subpackage (`sql`) is a dependency on that module only, like
-  `import my_app.adapters.sql`; any other name (`connect`, or `*`) is a
-  dependency on the package's `__init__.py`. Without the option, the statement
-  is a dependency on `my_app/adapters/__init__.py` (for packages without one, see
-  [Namespace Packages](#namespace-packages)).
 
 ```python
 assert_passes(rule, CheckOptions(extended_dependencies=True))
@@ -451,10 +460,19 @@ assert_passes(rule, CheckOptions(extended_dependencies=True))
 Invisible to the analysis either way: module names built at runtime (f-strings,
 variables), lookups in `sys.modules`, modules loaded from a file path
 (`importlib.util.spec_from_file_location`, `runpy.run_path`), lazy module
-attributes (PEP 562 `__getattr__`), `exec`/`eval`, the parent packages'
-`__init__.py` files that Python runs before importing a submodule, and files
-that do not parse with the Python version running the tests or that start with a
-UTF-8 byte order mark (they are skipped).
+attributes (PEP 562 `__getattr__`), `exec`/`eval`, and the parent packages'
+`__init__.py` files that Python runs before importing a submodule.
+
+Files are read as Python reads them, with a UTF-8 byte order mark or a coding
+declaration. A file that a rule has to analyse but that does not parse with the
+Python version running the tests fails the rule as an "Unparsable file", with
+the file, line and column and the parser's message, instead of being skipped:
+
+```
+  1. Unparsable file: this rule cannot check it
+     src/my_app/api/routes.py:12:23   SyntaxError: multiple exception types must be parenthesized
+     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore.
+```
 
 For known migration shims, you can suppress one import edge locally:
 
@@ -819,8 +837,13 @@ enforcement mechanism.
 We offer three targeting options for pattern matching across all modules:
 
 - **`with_name(pattern)`** - Pattern is checked against the filename (e.g. `service.py` from `src/services/service.py`)
-- **`in_path(pattern)`** - Pattern is checked against the full relative path (e.g. `src/services/service.py`)
+- **`in_path(pattern)`** - Pattern is checked against the file's path (e.g. `src/services/service.py`)
 - **`in_folder(pattern)`** - Pattern is checked against the path without filename (e.g. `src/services` from `src/services/service.py`)
+
+A glob that does not start with `/` matches the end of the path, beginning at a
+folder boundary: `services/*.py` and `src/services/*.py` both match
+`src/services/service.py`, but `ices/*.py` does not, and
+`with_name("service.py")` does not match `user_service.py`.
 
 For the metrics module there is an additional one:
 
@@ -851,8 +874,11 @@ import re
 #### Basic Wildcards
 
 - `*` - Matches any characters within a single path segment (except `/`)
-- `**` - Matches any characters across multiple path segments
-- `?` - Matches exactly one character
+- `**` - As a whole path segment, matches zero or more segments: `**/domain/**`
+  matches the files directly in any `domain` folder and those in its subfolders,
+  and `src/**/*.py` matches `src/app.py` as well as `src/a/b/app.py`
+- `?` - Matches exactly one character (except `/`)
+- `[abc]`, `[a-z]`, `[!abc]` - Match one character from, or not from, a set
 
 #### Common Glob Examples
 
@@ -865,7 +891,7 @@ import re
 # Folder patterns
 .in_folder("**/services")       # Any services folder at any depth
 .in_folder("src/services")      # Exact src/services folder
-.in_folder("**/test/**")        # Any folder containing test in path
+.in_folder("**/test/**")        # Any test folder and its subfolders
 
 # Path patterns
 .in_path("src/**/*.py")                # Python files anywhere under src
@@ -992,7 +1018,7 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Circular dependency detection** | ✅ First-class | ✅ First-class | ⚠️ Contract/graph based | ⚠️ Import-rule based |
 | **File/folder dependency rules** | ✅ Glob + regex | ✅ Module config | ✅ Import contracts | ✅ Module rules |
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
-| **External dependency rules** | ✅ `depend_on_external_modules()` | ⚠️ Internal module focus | ⚠️ Import contract focus | ⚠️ Internal import focus |
+| **External dependency rules** | ✅ `depend_on_external_modules()` | ✅ Supported, plus declared-vs-used checks | ✅ Supported | ✅ Supported |
 | **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
 | **Dynamic import detection** | ✅ `importlib` + `__import__` string calls (more with `extended_dependencies`) | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |
 | **Inline ignore directives** | ✅ `# archunit: ignore` | ✅ Supported | ⚠️ Config-based ignores | ⚠️ Rule/exclusion based |
@@ -1000,7 +1026,8 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Code metrics** | ✅ Counts, LCOM, distance metrics | ❌ No | ❌ No | ❌ No |
 | **Custom rules and metrics** | ✅ Full support | ❌ No | ⚠️ Custom contracts | ⚠️ Limited custom rule composition |
 | **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ❌ No |
-| **Empty test protection** | ✅ Fails by default | ⚠️ Config validation | ⚠️ Contract validation | ⚠️ Not the main focus |
+| **Empty test protection** | ✅ Any empty selection fails by default | ⚠️ Warns on unknown modules | ✅ Errors on unknown modules and missing layers | ✅ Errors on unknown modules |
+| **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests) | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
 | **Graph/reporting** | ✅ DOT, Mermaid, D2, CSV, JSON, HTML graph reports + metrics HTML | ✅ DOT, JSON, web graph | ✅ Browser UI | ⚠️ Optional graph visualization |
 | **Best fit** | Architecture tests, CI fitness functions, metrics, diagrams | Modular monolith dependency governance | Config-driven import contracts | pytest import-boundary checks |
 
@@ -1022,8 +1049,8 @@ Found 2 architecture violation(s):
 
 Rule: files in folder '**/api' should not depend on files in folder '**/retrieval'
 Because: the API reaches retrieval only through services
-Compiled: '**/api' = /(?s:.*/api)\Z/
-          '**/retrieval' = /(?s:.*/retrieval)\Z/
+Compiled: '**/api' = /(?:^|/)(?:.*/)?api\Z/
+          '**/retrieval' = /(?:^|/)(?:.*/)?retrieval\Z/
 
   1. File dependency violation
      src/api/bad_shortcut.py:3:1 -> src/retrieval/vector_store.py   from src.retrieval.vector_store import search
@@ -1035,11 +1062,19 @@ Architecture rules record deliberate design decisions, so usually the right fix 
 
 Each violation starts with its kind, followed by one line per offending import
 (for metrics, the measured value).
-`Compiled:` shows the regular expression each glob was compiled to (it varies
-slightly between Python versions). As before, a naming rule (`have_name`,
-`be_in_folder`, `be_in_path`) that selects no file and a cycle rule whose files
-do not depend on each other fail as an "Empty test" instead of passing silently;
-the message says which of the two it is.
+`Compiled:` shows the regular expression each glob was compiled to; it is
+searched in the absolute path, with `/` as separator.
+
+A pattern that matches nothing, usually a typo, fails the rule as an "Empty
+test" instead of letting it pass silently: the files a rule checks, the files a
+dependency rule targets, every pattern of a layer, the files of a slicing and the
+slices a rule names, and the classes or files a metric rule measures. A cycle
+rule whose files do not depend on each other is an empty test, too. The message
+says which selection is empty. Distance metrics, which do not apply filters, have
+no empty test. If an empty selection is intended, turn the check off with
+`CheckOptions(allow_empty_tests=True)`. A layer that a rule uses but no
+`.layer(...).defined_by...` defines, and a project path that does not exist,
+raise a `UserError`.
 
 Colors are for terminals only. `NO_COLOR` set to a non-empty value turns them
 off; `FORCE_COLOR` turns them on (`FORCE_COLOR=0` or `false` turns them off);

@@ -9,6 +9,7 @@ from archunitpython.common import (
     EmptyTestViolation,
     LoggingOptions,
     TechnicalError,
+    UnparsableFileViolation,
     UserError,
     Violation,
 )
@@ -50,6 +51,7 @@ __all__ = [
     # Common
     "Violation",
     "EmptyTestViolation",
+    "UnparsableFileViolation",
     "CheckOptions",
     "LoggingOptions",
     "TechnicalError",

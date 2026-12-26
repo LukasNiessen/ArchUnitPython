@@ -4,7 +4,7 @@ The goldens use the default analysis; those that need the extended dependencies
 (``CheckOptions(extended_dependencies=True)``) say so.
 """
 
-import fnmatch
+import platform
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,24 +68,30 @@ def project(tmp_path, monkeypatch):
     clear_graph_cache()
 
 
-# Python 3.10's fnmatch names its groups with a global counter, so one glob compiles to
-# different group names (g1, g2, ...) on each call. Compare messages without those numbers.
-_GROUP_NUMBER = re.compile(r"\(\?P([<=])g\d+")
-
-
-def _without_group_numbers(text: str) -> str:
-    return _GROUP_NUMBER.sub(r"(?P\1g", text)
-
-
 def failure(rule, options=None) -> str:
     with pytest.raises(AssertionError) as raised:
         assert_passes(rule, options, color=False)
-    return _without_group_numbers(str(raised.value))
+    return str(raised.value)
+
+
+# The regex each glob of these tests compiles to; the same on every Python version.
+_COMPILED_GLOBS = {
+    "**/ui": r"(?:^|/)(?:.*/)?ui\Z",
+    "**/db": r"(?:^|/)(?:.*/)?db\Z",
+    "**/legacy": r"(?:^|/)(?:.*/)?legacy\Z",
+    "**/services": r"(?:^|/)(?:.*/)?services\Z",
+    "**/orders.py": r"(?:^|/)(?:.*/)?orders\.py\Z",
+    "**/uii/**": r"(?:^|/)(?:.*/)?uii(?:/.*)?\Z",
+    "**/ui/**": r"(?:^|/)(?:.*/)?ui(?:/.*)?\Z",
+    "**/dbb/**": r"(?:^|/)(?:.*/)?dbb(?:/.*)?\Z",
+    "*_view.py": r"(?:^|/)[^/]*_view\.py\Z",
+    "x*.py": r"(?:^|/)x[^/]*\.py\Z",
+}
 
 
 def glob(pattern: str) -> str:
-    """The regex a glob compiles to; it differs between Python versions."""
-    return _without_group_numbers(fnmatch.translate(pattern))
+    """The regex a glob compiles to."""
+    return _COMPILED_GLOBS[pattern]
 
 
 def test_file_dependency_golden():
@@ -115,20 +121,17 @@ def test_file_dependency_golden():
     )
 
 
-def test_from_package_import_module_points_at_the_package_by_default():
+def test_from_package_import_module_points_at_the_module():
     Path("app/ui/orders.py").write_text("from app.db import db\n", encoding="utf-8")
     rule = (
         project_files(".").in_path("**/orders.py").should_not().depend_on_files().in_folder("**/db")
     )
 
-    assert (
-        "  1. File dependency violation\n"
-        "     app/ui/orders.py:1:1 -> app/db/__init__.py   from app.db import db\n"
-    ) in failure(rule)
-    assert (
-        "  1. File dependency violation\n"
-        "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
-    ) in failure(rule, EXTENDED)
+    for options in (None, EXTENDED):
+        assert (
+            "  1. File dependency violation\n"
+            "     app/ui/orders.py:1:1 -> app/db/db.py   from app.db import db\n"
+        ) in failure(rule, options)
 
 
 def test_cycle_golden():
@@ -266,6 +269,8 @@ def test_custom_condition_golden():
 
 
 def test_layers_golden():
+    Path("app/legacy").mkdir()
+    Path("app/legacy/old.py").write_text("", encoding="utf-8")
     rule = (
         project_layers(".")
         .layer("ui")
@@ -410,6 +415,27 @@ def test_empty_test_golden_has_no_closing_note():
     )
 
 
+def test_unparsable_file_golden_has_no_closing_note():
+    Path("app/ui/broken.py").write_text(
+        "import app.db.db\n\ndef broken(:\n    pass\n", encoding="utf-8"
+    )
+    rule = (
+        project_files(".").with_name("broken.py").should_not().depend_on_files().in_folder("**/db")
+    )
+
+    assert failure(rule) == (
+        "Found 1 architecture violation(s):\n"
+        "\n"
+        "Rule: files with name 'broken.py' should not depend on files in folder '**/db'\n"
+        f"Compiled: '**/db' = /{glob('**/db')}/\n"
+        "\n"
+        "  1. Unparsable file: this rule cannot check it\n"
+        "     app/ui/broken.py:3:12   SyntaxError: invalid syntax\n"
+        f"     Python {platform.python_version()} cannot parse this file. Run the tests with the "
+        "Python version the project targets, fix the file, or exclude it in .archignore."
+    )
+
+
 def test_empty_cycle_test_golden_says_the_files_do_not_depend_on_each_other():
     rule = project_files(".").in_folder("**/services").should().have_no_cycles()
 
@@ -428,16 +454,26 @@ def test_empty_cycle_test_golden_says_the_files_do_not_depend_on_each_other():
     )
 
 
-def test_rules_without_an_empty_test_pass_on_an_empty_selection_as_before():
+def test_empty_dependency_targets_golden():
     rule = (
         project_files(".")
-        .in_folder("**/uii/**")
+        .in_folder("**/ui/**")
         .should_not()
         .depend_on_files()
-        .in_folder("**/db/**")
+        .in_folder("**/dbb/**")
     )
 
-    assert_passes(rule)
+    assert failure(rule) == (
+        "Found 1 architecture violation(s):\n"
+        "\n"
+        "Rule: files in folder '**/ui/**' should not depend on files in folder '**/dbb/**'\n"
+        f"Compiled: '**/ui/**' = /{glob('**/ui/**')}/\n"
+        f"          '**/dbb/**' = /{glob('**/dbb/**')}/\n"
+        "\n"
+        "  1. Empty test: no file matches '**/dbb/**' (the dependencies this rule targets), "
+        "so it checks nothing.\n"
+        f"{EMPTY_TEST_GUIDANCE}"
+    )
 
 
 def test_regex_patterns_are_shown_as_written_and_not_compiled():
