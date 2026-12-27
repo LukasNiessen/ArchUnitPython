@@ -1,3 +1,10 @@
+## [1.9.1](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.0...v1.9.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* list the package as Production/Stable on PyPI ([e2a7e73](https://github.com/LukasNiessen/ArchUnitPython/commit/e2a7e734e07c96fe8d38d453323c70d8e638a94e))
+
 # [1.9.0](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.8.1...v1.9.0) (2026-12-21)
 
 
