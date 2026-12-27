@@ -7,7 +7,7 @@
 <p></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT) [![Build & tests](https://img.shields.io/github/actions/workflow/status/LukasNiessen/ArchUnitPython/integrate.yaml?branch=main&label=build%20%26%20tests)](https://github.com/LukasNiessen/ArchUnitPython/actions/workflows/integrate.yaml) [![GitHub stars](https://img.shields.io/github/stars/LukasNiessen/ArchUnitPython.svg)](https://github.com/LukasNiessen/ArchUnitPython)<br>
-[![PyPI downloads](https://static.pepy.tech/badge/archunitpython/month)](https://pepy.tech/project/archunitpython) [![PyPI total downloads](https://img.shields.io/pepy/dt/archunitpython?label=total%20downloads&color=007ec6)](https://pepy.tech/project/archunitpython)
+[![PyPI downloads](https://static.pepy.tech/badge/archunitpython/month)](https://pepy.tech/project/archunitpython) [![PyPI total downloads](https://img.shields.io/pepy/dt/archunitpython?label=total%20downloads&color=007ec6)](https://pepy.tech/project/archunitpython) [![Used by](https://img.shields.io/badge/used%20by-15%2B%20repositories-007ec6)](https://github.com/LukasNiessen/ArchUnitPython/network/dependents)
 
 </div>
 
@@ -381,7 +381,7 @@ Organizations whose public repositories use ArchUnitPython:
 - **ICTU**: [ICTU/quality-time](https://github.com/ICTU/quality-time), [ICTU/update-time](https://github.com/ICTU/update-time), [ICTU/mutation-time](https://github.com/ICTU/mutation-time)
 - **GRAIL lab, Université Laval**: [GRAAL-Research/deepparse](https://github.com/GRAAL-Research/deepparse)
 - **Civic Tech DC**: [civictechdc/votecatcher](https://github.com/civictechdc/votecatcher)
-- …and many more.
+- …and [many more](https://github.com/LukasNiessen/ArchUnitPython/network/dependents).
 
 This list only covers public repositories. ArchUnitPython also has strong enterprise adoption in private codebases.
 
