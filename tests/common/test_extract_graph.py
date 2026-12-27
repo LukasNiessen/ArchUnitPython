@@ -63,8 +63,11 @@ def test_import_analysis_nodes_traverse_unknown_node_types():
     assert [type(node) for node in _import_analysis_nodes(tree)] == [ast.Import, ast.Call]
 
 
+@pytest.mark.parametrize("extended_dependencies", [False, True])
 @pytest.mark.parametrize("sibling_kind", ["module", "package"])
-def test_sibling_with_shared_path_prefix_remains_external(tmp_path, sibling_kind):
+def test_sibling_with_shared_path_prefix_remains_external(
+    tmp_path, sibling_kind, extended_dependencies
+):
     project = tmp_path / "app"
     project.mkdir()
     source = project / "service.py"
@@ -77,7 +80,10 @@ def test_sibling_with_shared_path_prefix_remains_external(tmp_path, sibling_kind
         sibling_target = sibling / "__init__.py"
     sibling_target.write_text("", encoding="utf-8")
 
-    graph = extract_graph(str(project), options=CheckOptions(clear_cache=True))
+    graph = extract_graph(
+        str(project),
+        options=CheckOptions(clear_cache=True, extended_dependencies=extended_dependencies),
+    )
 
     assert any(
         edge.source == _normalize(str(source))

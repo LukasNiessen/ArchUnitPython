@@ -1409,21 +1409,25 @@ def _resolve_absolute_import(
             candidate_file = candidate_base + ".py"
             if os.path.isfile(candidate_file):
                 resolved = _normalize(os.path.abspath(candidate_file))
-                # A sibling such as /repo/app2 must not match /repo/app.
-                project_prefix = _normalize(os.path.abspath(project_root)).rstrip("/") + "/"
-                is_internal = resolved.startswith(project_prefix)
-                return resolved, not is_internal
+                return resolved, not _is_inside(resolved, project_root)
 
             # Try as a package
             candidate_init = os.path.join(candidate_base, "__init__.py")
             if os.path.isfile(candidate_init):
                 resolved = _normalize(os.path.abspath(candidate_init))
-                project_prefix = _normalize(os.path.abspath(project_root)).rstrip("/") + "/"
-                is_internal = resolved.startswith(project_prefix)
-                return resolved, not is_internal
+                return resolved, not _is_inside(resolved, project_root)
 
     # Not found in project → external
     return import_name, True
+
+
+def _is_inside(path: str, root: str) -> bool:
+    """Return whether a normalized absolute path is inside the folder `root`.
+
+    Compares whole folder names: `/repo/app2/x.py` is not inside `/repo/app`.
+    """
+    prefix = _normalize(os.path.abspath(root)).rstrip("/") + "/"
+    return path.startswith(prefix)
 
 
 def _resolve_extended_import_targets(
@@ -1524,9 +1528,7 @@ def _resolve_extended_absolute_import(
         for i in range(len(parts), 0, -1):
             resolved = _module_file(session, root, parts[:i])
             if resolved is not None:
-                # Only count as internal if it's inside the project root
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
+                return resolved, not _is_inside(resolved, project_root)
 
     # Not found in project → external
     return import_name, True
