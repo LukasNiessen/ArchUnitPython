@@ -8,6 +8,7 @@ import os
 import re
 import tokenize
 from dataclasses import dataclass, field
+from typing import cast
 
 from archunitpython.common.extraction.graph import Edge, Graph, ImportKind, ImportLocation
 from archunitpython.common.fluentapi.checkable import CheckOptions
@@ -1196,18 +1197,26 @@ def _find_type_checking_ranges(nodes: list[ast.AST]) -> list[tuple[int, int]]:
     return sorted(ranges, key=lambda ele: ele[0])
 
 
+# ``try``/``except*`` blocks parse to ``ast.TryStar`` (Python 3.11+), which has the
+# same ``body`` and ``handlers`` fields as ``ast.Try``.
+_TRY_NODE_TYPES: tuple[type[ast.AST], ...] = tuple(
+    getattr(ast, name) for name in ("Try", "TryStar") if hasattr(ast, name)
+)
+
+
 def _find_conditional_import_ranges(nodes: list[ast.AST]) -> list[tuple[int, int]]:
     """Find try/except ImportError ranges that contain optional imports."""
     ranges: list[tuple[int, int]] = []
 
     for node in nodes:
-        if not isinstance(node, ast.Try):
+        if not isinstance(node, _TRY_NODE_TYPES):
             continue
-        if not any(_handles_import_error(handler.type) for handler in node.handlers):
+        try_node = cast("ast.Try", node)
+        if not any(_handles_import_error(handler.type) for handler in try_node.handlers):
             continue
 
-        ranges.extend(_statement_ranges(node.body))
-        for handler in node.handlers:
+        ranges.extend(_statement_ranges(try_node.body))
+        for handler in try_node.handlers:
             if _handles_import_error(handler.type):
                 ranges.extend(_statement_ranges(handler.body))
 
