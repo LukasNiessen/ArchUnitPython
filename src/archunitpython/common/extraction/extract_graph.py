@@ -48,7 +48,14 @@ _IGNORE_DIRECTIVE_REGEX = re.compile(
 _IMPORT_MODULE_FUNCTIONS = frozenset({"importlib.import_module", "import_module"})
 _DUNDER_IMPORT_FUNCTIONS = frozenset({"__import__", "builtins.__import__", "importlib.__import__"})
 
-_IMPORT_ANALYSIS_NODE_TYPES = (ast.Import, ast.ImportFrom, ast.Call, ast.If, ast.Try)
+# The node types that `_extract_located_imports` reads: import statements, calls
+# (dynamic imports), `if TYPE_CHECKING:` and `try` blocks. `try`/`except*`
+# parses to `ast.TryStar` (Python 3.11+).
+_IMPORT_ANALYSIS_NODE_TYPES: tuple[type[ast.AST], ...] = tuple(
+    getattr(ast, name)
+    for name in ("Import", "ImportFrom", "Call", "If", "Try", "TryStar")
+    if hasattr(ast, name)
+)
 _IMPORT_LEAF_NODE_TYPES = frozenset((ast.Import, ast.ImportFrom, ast.Name, ast.Constant))
 
 

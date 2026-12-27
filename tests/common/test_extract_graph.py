@@ -1,9 +1,11 @@
 """Tests for graph extraction."""
 
 import ast
+import glob
 import importlib
 import os
 import shutil
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -52,6 +54,41 @@ def test_import_analysis_nodes_preserve_standard_walk_order(source):
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call, ast.If, ast.Try))
     ]
     assert _import_analysis_nodes(tree) == expected
+
+
+_PRUNING_CASES = [
+    "import a, b\nfrom .c import d\n",
+    "try:\n    import optional\nexcept ImportError:\n    import fallback\n",
+    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from app import models\n",
+    "import typing\nif typing.TYPE_CHECKING:\n    import app.models\n",
+    'import importlib\nplugins = importlib.import_module("app.plugins")\n',
+    'legacy = __import__("app.legacy")\n',
+    'match value:\n    case {"x": x} if __import__("guard"):\n        import matched\n',
+    'async def f():\n    async with __import__("context"):\n        import inner\n',
+    'def f(x=__import__("default")) -> None:\n    import local\n',
+    "class C:\n    import inside_class\n",
+]
+if sys.version_info >= (3, 11):
+    _PRUNING_CASES.append("try:\n    import optional\nexcept* ImportError:\n    import fallback\n")
+
+
+def test_pruned_walk_finds_the_same_imports_as_a_full_walk(tmp_path, monkeypatch):
+    """`_import_analysis_nodes` must keep every node type the import finders read."""
+    extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+    package = os.path.dirname(os.path.dirname(os.path.dirname(extraction.__file__)))
+    paths = sorted(glob.glob(os.path.join(package, "**", "*.py"), recursive=True))
+    paths += sorted(glob.glob(os.path.join(FIXTURES_DIR, "**", "*.py"), recursive=True))
+    for index, source in enumerate(_PRUNING_CASES):
+        case = tmp_path / f"case_{index}.py"
+        case.write_text(source, encoding="utf-8")
+        paths.append(str(case))
+
+    pruned = [extraction._extract_located_imports(path) for path in paths]
+    monkeypatch.setattr(extraction, "_import_analysis_nodes", lambda tree: list(ast.walk(tree)))
+    full = [extraction._extract_located_imports(path) for path in paths]
+
+    assert sum(map(len, full)) > 100
+    assert pruned == full
 
 
 def test_import_analysis_nodes_traverse_unknown_node_types():
