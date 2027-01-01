@@ -7,7 +7,9 @@ import io
 import os
 import re
 import tokenize
+from collections import deque
 from dataclasses import dataclass, field
+from typing import cast
 
 from archunitpython.common.error.errors import UserError
 from archunitpython.common.extraction.graph import Edge, Graph, ImportKind, ImportLocation
@@ -48,6 +50,16 @@ _IGNORE_DIRECTIVE_REGEX = re.compile(
 # by qualified name.
 _IMPORT_MODULE_FUNCTIONS = frozenset({"importlib.import_module", "import_module"})
 _DUNDER_IMPORT_FUNCTIONS = frozenset({"__import__", "builtins.__import__", "importlib.__import__"})
+
+# The node types that `_extract_located_imports` reads: import statements, calls
+# (dynamic imports), `if TYPE_CHECKING:` and `try` blocks. `try`/`except*`
+# parses to `ast.TryStar` (Python 3.11+).
+_IMPORT_ANALYSIS_NODE_TYPES: tuple[type[ast.AST], ...] = tuple(
+    getattr(ast, name)
+    for name in ("Import", "ImportFrom", "Call", "If", "Try", "TryStar")
+    if hasattr(ast, name)
+)
+_IMPORT_LEAF_NODE_TYPES = frozenset((ast.Import, ast.ImportFrom, ast.Name, ast.Constant))
 
 
 @dataclass(frozen=True)
@@ -620,7 +632,7 @@ def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
     imports: list[_LocatedImport] = []
     lines = _SourceLines(source)
     ignore_directives = _find_ignore_directives(source)
-    nodes = list(ast.walk(tree))
+    nodes = _import_analysis_nodes(tree)
     type_checking_ranges = _find_type_checking_ranges(nodes)
     conditional_import_ranges = _find_conditional_import_ranges(nodes)
 
@@ -989,6 +1001,23 @@ def _attribute_chain(node: ast.Attribute) -> list[str] | None:
     return [current.id, *reversed(attributes)]
 
 
+def _import_analysis_nodes(tree: ast.AST) -> list[ast.AST]:
+    """Collect import/context nodes in ast.walk order without visiting inert leaves.
+
+    Unknown node types still use the standard child iterator, so new syntax is
+    not silently skipped. Only parser-produced terminal types are pruned.
+    """
+    pending = deque([tree])
+    nodes: list[ast.AST] = []
+    while pending:
+        node = pending.popleft()
+        if isinstance(node, _IMPORT_ANALYSIS_NODE_TYPES):
+            nodes.append(node)
+        if node._fields and type(node) not in _IMPORT_LEAF_NODE_TYPES:
+            pending.extend(ast.iter_child_nodes(node))
+    return nodes
+
+
 def _find_ignore_directives(source: str) -> dict[int, _IgnoreDirective]:
     """Find architecture-ignore directives.
 
@@ -1234,18 +1263,26 @@ def _find_type_checking_ranges(nodes: list[ast.AST]) -> list[tuple[int, int]]:
     return sorted(ranges, key=lambda ele: ele[0])
 
 
+# ``try``/``except*`` blocks parse to ``ast.TryStar`` (Python 3.11+), which has the
+# same ``body`` and ``handlers`` fields as ``ast.Try``.
+_TRY_NODE_TYPES: tuple[type[ast.AST], ...] = tuple(
+    getattr(ast, name) for name in ("Try", "TryStar") if hasattr(ast, name)
+)
+
+
 def _find_conditional_import_ranges(nodes: list[ast.AST]) -> list[tuple[int, int]]:
     """Find try/except ImportError ranges that contain optional imports."""
     ranges: list[tuple[int, int]] = []
 
     for node in nodes:
-        if not isinstance(node, ast.Try):
+        if not isinstance(node, _TRY_NODE_TYPES):
             continue
-        if not any(_handles_import_error(handler.type) for handler in node.handlers):
+        try_node = cast("ast.Try", node)
+        if not any(_handles_import_error(handler.type) for handler in try_node.handlers):
             continue
 
-        ranges.extend(_statement_ranges(node.body))
-        for handler in node.handlers:
+        ranges.extend(_statement_ranges(try_node.body))
+        for handler in try_node.handlers:
             if _handles_import_error(handler.type):
                 ranges.extend(_statement_ranges(handler.body))
 
@@ -1406,12 +1443,19 @@ def _resolve_absolute_module(
         for i in range(len(parts), 0, -1):
             resolved = _module_file(session, root, parts[:i])
             if resolved is not None:
-                # Only count as internal if it's inside the project root
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
+                return resolved, not _is_inside(resolved, project_root)
 
     # Not found in project → external
     return import_name, True
+
+
+def _is_inside(path: str, root: str) -> bool:
+    """Return whether a normalized absolute path is inside the folder `root`.
+
+    Compares whole folder names: `/repo/app2/x.py` is not inside `/repo/app`.
+    """
+    prefix = _normalize(os.path.abspath(root)).rstrip("/") + "/"
+    return path.startswith(prefix)
 
 
 def _module_file(session: _ExtractionSession, directory: str, parts: list[str]) -> str | None:
