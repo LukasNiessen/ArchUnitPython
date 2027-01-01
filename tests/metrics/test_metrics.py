@@ -64,6 +64,29 @@ class TestExtractClassInfo:
         assert "users" in field_names
         assert "active_count" in field_names
 
+    def test_extracts_fields_assigned_with_a_type_annotation(self, tmp_path):
+        (tmp_path / "service.py").write_text(
+            "class Service:\n"
+            "    def __init__(self, name):\n"
+            "        self.name: str = name\n"
+            "        self.count: int = 0\n"
+            "        self.cache = {}\n"
+            "        self.pending: list\n"
+            "\n"
+            "    def describe(self):\n"
+            "        return self.name, self.count\n",
+            encoding="utf-8",
+        )
+
+        classes = extract_class_info(str(tmp_path))
+        service = next(c for c in classes if c.name == "Service")
+
+        # The annotated assignments store fields like the plain one; the
+        # annotation without a value stores nothing.
+        assert {f.name for f in service.fields} == {"name", "count", "cache"}
+        describe = next(m for m in service.methods if m.name == "describe")
+        assert set(describe.accessed_fields) == {"name", "count"}
+
     def test_field_access_tracking(self):
         classes = extract_class_info(FIXTURES_DIR)
         data_class = next(c for c in classes if c.name == "DataClass")

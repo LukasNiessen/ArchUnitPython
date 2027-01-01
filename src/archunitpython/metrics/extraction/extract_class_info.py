@@ -153,15 +153,22 @@ def _extract_class(node: ast.ClassDef, file_path: str) -> ClassInfo:
     methods: list[MethodInfo] = []
     fields: dict[str, FieldInfo] = {}
 
-    # Find fields from __init__ and class body
+    # Find fields from __init__ and class body. An annotated assignment with a
+    # value (``self.name: str = name``) stores a field like a plain assignment;
+    # an annotation without a value stores nothing.
     for item in ast.walk(node):
         if isinstance(item, ast.Assign):
-            for target in item.targets:
-                if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
-                    if target.value.id == "self":
-                        field_name = target.attr
-                        if field_name not in fields:
-                            fields[field_name] = FieldInfo(name=field_name)
+            targets = item.targets
+        elif isinstance(item, ast.AnnAssign) and item.value is not None:
+            targets = [item.target]
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+                if target.value.id == "self":
+                    field_name = target.attr
+                    if field_name not in fields:
+                        fields[field_name] = FieldInfo(name=field_name)
 
     # Extract methods and track field accesses
     for item in node.body:
