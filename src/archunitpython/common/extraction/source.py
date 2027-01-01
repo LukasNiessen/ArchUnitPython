@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import io
 import tokenize
+import warnings
 
 from archunitpython.common.extraction.graph import ParseError
 
@@ -30,8 +31,9 @@ def read_source(file_path: str) -> str:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
         return data.decode(encoding, errors="replace")
     except (SyntaxError, LookupError):
-        # An invalid or unknown coding declaration: Python would reject the file,
-        # so the parser reports it.
+        # An invalid or unknown coding declaration. Python would not import the file,
+        # but `ast.parse` ignores the declaration in a string, so the file is still
+        # analysed, as UTF-8.
         return data.decode("utf-8", errors="replace")
 
 
@@ -48,7 +50,14 @@ def parse_source(file_path: str) -> tuple[str, ast.Module]:
         reason = error.strerror or str(error)
         raise UnparsableFileError(ParseError(f"cannot read the file: {reason}")) from error
     try:
-        return source, ast.parse(source, filename=file_path)
+        # The parser warns about code that parses, such as the invalid escape in
+        # `re.compile("\\d+")`. Under a warnings filter that turns warnings into
+        # errors (pytest's `filterwarnings = ["error"]`), such a warning would be
+        # raised as a SyntaxError and the file reported as unparsable.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source, filename=file_path)
+        return source, tree
     except SyntaxError as error:
         message = f"{type(error).__name__}: {error.msg}"
         raise UnparsableFileError(ParseError(message, error.lineno, error.offset)) from error

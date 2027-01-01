@@ -7,7 +7,9 @@ import io
 import os
 import re
 import tokenize
+from collections import deque
 from dataclasses import dataclass, field
+from typing import cast
 
 from archunitpython.common.error.errors import UserError
 from archunitpython.common.extraction.graph import Edge, Graph, ImportKind, ImportLocation
@@ -15,6 +17,7 @@ from archunitpython.common.extraction.source import UnparsableFileError, parse_s
 from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.logging.inspection import debug, debug_enabled
 from archunitpython.common.pattern_matching import matches_all_patterns
+from archunitpython.common.regex_factory import relative_path_glob_to_regex
 from archunitpython.common.types import Filter, ProjectPath
 
 GraphCacheKey = tuple[tuple[str, ...], tuple[tuple[str, ...], ...], bool, bool]
@@ -49,6 +52,16 @@ _IGNORE_DIRECTIVE_REGEX = re.compile(
 # by qualified name.
 _IMPORT_MODULE_FUNCTIONS = frozenset({"importlib.import_module", "import_module"})
 _DUNDER_IMPORT_FUNCTIONS = frozenset({"__import__", "builtins.__import__", "importlib.__import__"})
+
+# The node types that `_extract_located_imports` reads: import statements, calls
+# (dynamic imports), `if TYPE_CHECKING:` and `try` blocks. `try`/`except*`
+# parses to `ast.TryStar` (Python 3.11+).
+_IMPORT_ANALYSIS_NODE_TYPES: tuple[type[ast.AST], ...] = tuple(
+    getattr(ast, name)
+    for name in ("Import", "ImportFrom", "Call", "If", "Try", "TryStar")
+    if hasattr(ast, name)
+)
+_IMPORT_LEAF_NODE_TYPES = frozenset((ast.Import, ast.ImportFrom, ast.Name, ast.Constant))
 
 
 @dataclass(frozen=True)
@@ -573,7 +586,14 @@ def _should_exclude_path(
     *,
     is_dir: bool,
 ) -> bool:
-    """Check if a path matches any exclude pattern."""
+    """Check if a path matches any exclude pattern.
+
+    As in ``.gitignore``, a pattern without a slash matches a file or folder name at
+    any depth, and a pattern with one matches the path from the project root. Path
+    patterns use the glob syntax of rules: ``**/fixtures/**`` matches the folder
+    ``fixtures`` at any depth, the top level included, and ``*`` stays within one
+    folder.
+    """
     import fnmatch
 
     rel_path = _normalize(os.path.relpath(path, root))
@@ -599,9 +619,7 @@ def _should_exclude_path(
             continue
 
         if "/" in pattern or anchored:
-            if fnmatch.fnmatch(rel_path, pattern):
-                return True
-            if is_dir and rel_path == pattern:
+            if relative_path_glob_to_regex(pattern).match(rel_path):
                 return True
         elif fnmatch.fnmatch(name, pattern):
             return True
@@ -639,7 +657,7 @@ def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
     imports: list[_LocatedImport] = []
     lines = _SourceLines(source)
     ignore_directives = _find_ignore_directives(source)
-    nodes = list(ast.walk(tree))
+    nodes = _import_analysis_nodes(tree)
     type_checking_ranges = _find_type_checking_ranges(nodes)
     conditional_import_ranges = _find_conditional_import_ranges(nodes)
 
@@ -1008,6 +1026,23 @@ def _attribute_chain(node: ast.Attribute) -> list[str] | None:
     return [current.id, *reversed(attributes)]
 
 
+def _import_analysis_nodes(tree: ast.AST) -> list[ast.AST]:
+    """Collect import/context nodes in ast.walk order without visiting inert leaves.
+
+    Unknown node types still use the standard child iterator, so new syntax is
+    not silently skipped. Only parser-produced terminal types are pruned.
+    """
+    pending = deque([tree])
+    nodes: list[ast.AST] = []
+    while pending:
+        node = pending.popleft()
+        if isinstance(node, _IMPORT_ANALYSIS_NODE_TYPES):
+            nodes.append(node)
+        if node._fields and type(node) not in _IMPORT_LEAF_NODE_TYPES:
+            pending.extend(ast.iter_child_nodes(node))
+    return nodes
+
+
 def _find_ignore_directives(source: str) -> dict[int, _IgnoreDirective]:
     """Find architecture-ignore directives.
 
@@ -1253,18 +1288,26 @@ def _find_type_checking_ranges(nodes: list[ast.AST]) -> list[tuple[int, int]]:
     return sorted(ranges, key=lambda ele: ele[0])
 
 
+# ``try``/``except*`` blocks parse to ``ast.TryStar`` (Python 3.11+), which has the
+# same ``body`` and ``handlers`` fields as ``ast.Try``.
+_TRY_NODE_TYPES: tuple[type[ast.AST], ...] = tuple(
+    getattr(ast, name) for name in ("Try", "TryStar") if hasattr(ast, name)
+)
+
+
 def _find_conditional_import_ranges(nodes: list[ast.AST]) -> list[tuple[int, int]]:
     """Find try/except ImportError ranges that contain optional imports."""
     ranges: list[tuple[int, int]] = []
 
     for node in nodes:
-        if not isinstance(node, ast.Try):
+        if not isinstance(node, _TRY_NODE_TYPES):
             continue
-        if not any(_handles_import_error(handler.type) for handler in node.handlers):
+        try_node = cast("ast.Try", node)
+        if not any(_handles_import_error(handler.type) for handler in try_node.handlers):
             continue
 
-        ranges.extend(_statement_ranges(node.body))
-        for handler in node.handlers:
+        ranges.extend(_statement_ranges(try_node.body))
+        for handler in try_node.handlers:
             if _handles_import_error(handler.type):
                 ranges.extend(_statement_ranges(handler.body))
 

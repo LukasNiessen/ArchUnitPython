@@ -6,6 +6,7 @@ the default analysis finds.
 """
 
 import os
+import warnings
 
 import pytest
 
@@ -151,6 +152,24 @@ class TestImportLocations:
         assert error is not None
         assert error.message.startswith("SyntaxError: ")
         assert (error.line, error.column) == (3, 12)
+
+    @pytest.mark.parametrize("options", [None, EXTENDED], ids=["default", "extended"])
+    def test_a_file_the_parser_warns_about_is_analysed_when_warnings_are_errors(
+        self, project, options
+    ):
+        # `"\d+"` is an invalid escape sequence: the file parses, with a warning.
+        # pytest's `filterwarnings = ["error"]` would turn that warning into a
+        # SyntaxError.
+        source = 'import re\nimport app.db.db\n\nDIGITS = re.compile("\\d+")\n'
+        write(project, "app/ui/view.py", source)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            graph = extract_graph(str(project), options=options)
+
+        view = str(project / "app/ui/view.py").replace("\\", "/")
+        assert all(edge.parse_error is None for edge in graph if edge.source == view)
+        assert "app/db/db.py" in edges_from(project, "app/ui/view.py", options)
 
     def test_backslash_continuation_is_joined(self, project):
         write(project, "app/ui/view.py", "from app.db.db import \\\n    query\n")

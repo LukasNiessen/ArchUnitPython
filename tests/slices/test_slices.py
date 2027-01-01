@@ -384,6 +384,14 @@ class TestSlicesFluentAPI:
         assert [os.path.basename(v.file_path) for v in violations] == ["view.py"]
         assert isinstance(violations[0], UnparsableFileViolation)
 
+        assert (
+            project_slices(str(tmp_path))
+            .defined_by("features/(**)/**")
+            .should_not()
+            .contain_dependency("cart", "billing")
+            .check(CheckOptions(allow_unparsable_files=True))
+        ) == []
+
     def test_rule_sentences(self):
         puml_path = os.path.join(FIXTURES_DIR, "architecture.puml")
         positive = (

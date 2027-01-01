@@ -1,8 +1,11 @@
 """Tests for graph extraction."""
 
+import ast
+import glob
 import importlib
 import os
 import shutil
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,6 +14,7 @@ import pytest
 from archunitpython.common.extraction.extract_graph import (
     _extract_imports,
     _find_python_files,
+    _import_analysis_nodes,
     _normalize,
     _resolve_exclude_patterns,
     clear_graph_cache,
@@ -24,6 +28,174 @@ from archunitpython.common.regex_factory import RegexFactory
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures")
 SAMPLE_PROJECT = os.path.join(FIXTURES_DIR, "sample_project")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import a, b\nfrom .c import d\n",
+        '@decorate(__import__("decorator"))\n'
+        'def f(x: __import__("annotation") = __import__("default")):\n'
+        '    return [__import__("item") for x in values if __import__("guard")]\n',
+        'class C(__import__("base"), metaclass=__import__("meta")):\n'
+        '    value = lambda: __import__("lambda")\n',
+        "value = f\"{__import__('embedded')}\"\n",
+        "try:\n    import optional\nexcept ImportError:\n    import fallback\n"
+        "if TYPE_CHECKING:\n    from typing import Any\n",
+        'match value:\n    case {"x": x} if __import__("guard"):\n        import matched\n',
+        'with __import__("context"):\n    import body\n',
+    ],
+)
+def test_import_analysis_nodes_preserve_standard_walk_order(source):
+    tree = ast.parse(source)
+    expected = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call, ast.If, ast.Try))
+    ]
+    assert _import_analysis_nodes(tree) == expected
+
+
+_PRUNING_CASES = [
+    "import a, b\nfrom .c import d\n",
+    "try:\n    import optional\nexcept ImportError:\n    import fallback\n",
+    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from app import models\n",
+    "import typing\nif typing.TYPE_CHECKING:\n    import app.models\n",
+    'import importlib\nplugins = importlib.import_module("app.plugins")\n',
+    'legacy = __import__("app.legacy")\n',
+    'match value:\n    case {"x": x} if __import__("guard"):\n        import matched\n',
+    'async def f():\n    async with __import__("context"):\n        import inner\n',
+    'def f(x=__import__("default")) -> None:\n    import local\n',
+    "class C:\n    import inside_class\n",
+]
+if sys.version_info >= (3, 11):
+    _PRUNING_CASES.append("try:\n    import optional\nexcept* ImportError:\n    import fallback\n")
+
+
+def test_pruned_walk_finds_the_same_imports_as_a_full_walk(tmp_path, monkeypatch):
+    """`_import_analysis_nodes` must keep every node type the import finders read."""
+    extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+    package = os.path.dirname(os.path.dirname(os.path.dirname(extraction.__file__)))
+    paths = sorted(glob.glob(os.path.join(package, "**", "*.py"), recursive=True))
+    paths += sorted(glob.glob(os.path.join(FIXTURES_DIR, "**", "*.py"), recursive=True))
+    for index, source in enumerate(_PRUNING_CASES):
+        case = tmp_path / f"case_{index}.py"
+        case.write_text(source, encoding="utf-8")
+        paths.append(str(case))
+
+    pruned = [extraction._extract_located_imports(path) for path in paths]
+    monkeypatch.setattr(extraction, "_import_analysis_nodes", lambda tree: list(ast.walk(tree)))
+    full = [extraction._extract_located_imports(path) for path in paths]
+
+    assert sum(map(len, full)) > 100
+    assert pruned == full
+
+
+def test_import_analysis_nodes_traverse_unknown_node_types():
+    class FutureNode(ast.AST):
+        _fields = ("body",)
+
+    tree = FutureNode()
+    tree.body = ast.parse('import a\n__import__("b")\n').body
+    assert [type(node) for node in _import_analysis_nodes(tree)] == [ast.Import, ast.Call]
+
+
+@pytest.mark.parametrize("extended_dependencies", [False, True])
+@pytest.mark.parametrize("sibling_kind", ["module", "package"])
+def test_sibling_with_shared_path_prefix_remains_external(
+    tmp_path, sibling_kind, extended_dependencies
+):
+    project = tmp_path / "app"
+    project.mkdir()
+    source = project / "service.py"
+    source.write_text("import app2\n", encoding="utf-8")
+    if sibling_kind == "module":
+        sibling_target = tmp_path / "app2.py"
+    else:
+        sibling = tmp_path / "app2"
+        sibling.mkdir()
+        sibling_target = sibling / "__init__.py"
+    sibling_target.write_text("", encoding="utf-8")
+
+    graph = extract_graph(
+        str(project),
+        options=CheckOptions(clear_cache=True, extended_dependencies=extended_dependencies),
+    )
+
+    # `app2` is outside the root `app`, although its path starts with the root's:
+    # an external module, recorded under its name.
+    assert [
+        (edge.target, edge.external)
+        for edge in graph
+        if edge.source == _normalize(str(source)) and edge.target != edge.source
+    ] == [("app2", True)]
+
+
+def test_repeated_absolute_import_reuses_resolution_until_cache_clear(tmp_path, monkeypatch):
+    extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+    target = tmp_path / "dependency.py"
+    target.write_text("", encoding="utf-8")
+    for source_name in ("a.py", "b.py"):
+        (tmp_path / source_name).write_text("import dependency\n", encoding="utf-8")
+
+    original_isfile = os.path.isfile
+    target_probes = 0
+
+    def counted_isfile(path):
+        nonlocal target_probes
+        if _normalize(str(path)) == _normalize(str(target)):
+            target_probes += 1
+        return original_isfile(path)
+
+    monkeypatch.setattr(extraction.os.path, "isfile", counted_isfile)
+    graph = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    dependency_edges = [
+        edge
+        for edge in graph
+        if edge.target == _normalize(str(target)) and edge.source != edge.target
+    ]
+    assert len(dependency_edges) == 2
+    assert all(not edge.external for edge in dependency_edges)
+    assert target_probes == 1
+
+    extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert target_probes == 2
+
+
+def test_absolute_resolution_cache_refreshes_when_target_appears(tmp_path):
+    source = tmp_path / "service.py"
+    source.write_text("import dependency\n", encoding="utf-8")
+
+    before = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert any(edge.target == "dependency" and edge.external for edge in before)
+
+    target = tmp_path / "dependency.py"
+    target.write_text("", encoding="utf-8")
+    after = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert any(
+        edge.target == _normalize(str(target)) and not edge.external for edge in after
+    )
+
+
+def test_relative_resolution_is_source_specific_with_session_cache(tmp_path):
+    expected_targets = set()
+    for package_name in ("first", "second"):
+        package = tmp_path / package_name
+        package.mkdir()
+        (package / "service.py").write_text("from . import dependency\n", encoding="utf-8")
+        target = package / "dependency.py"
+        target.write_text("", encoding="utf-8")
+        expected_targets.add(_normalize(str(target)))
+
+    graph = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    actual_targets = {
+        edge.target
+        for edge in graph
+        if edge.source.endswith("/service.py")
+        and edge.source != edge.target
+        and not edge.external
+    }
+    assert actual_targets == expected_targets
 
 
 class TestFindPythonFiles:
@@ -375,6 +547,36 @@ class TestArchignore:
         }
 
         assert relative_files == {"keep.py"}
+
+    def test_archignore_paths_use_the_glob_syntax_of_rules(self):
+        self._write(
+            ".archignore",
+            "\n".join(["**/fixtures/**", "migrations/*.py", "src/**/generated"]),
+        )
+        for relative_path in [
+            "keep.py",
+            "fixtures/top.py",
+            "tests/fixtures/nested.py",
+            "migrations/0001_initial.py",
+            "migrations/archive/0000_old.py",
+            "src/generated/a.py",
+            "src/app/generated/b.py",
+            "src/app/generated_not/c.py",
+        ]:
+            self._write(relative_path)
+
+        excludes = _resolve_exclude_patterns(str(self._temp_dir), ["__pycache__"])
+        files = _find_python_files(str(self._temp_dir), excludes)
+        relative_files = {
+            Path(file_path).relative_to(self._temp_dir).as_posix() for file_path in files
+        }
+
+        # `**` matches zero or more folders; `*` stays within one, as in .gitignore.
+        assert relative_files == {
+            "keep.py",
+            "migrations/archive/0000_old.py",
+            "src/app/generated_not/c.py",
+        }
 
     def test_explicit_file_excludes_survive_default_directory_shortcut(self):
         self._write("keep.py")
@@ -1030,6 +1232,98 @@ class TestConditionalImportGraphHandling:
             edge.source.endswith("/service.py") and edge.target.endswith("/fast_model.py")
             for edge in ignored_graph
         )
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="except* needs Python 3.11 or newer")
+class TestExceptStarConditionalImports:
+    """``try``/``except*`` blocks parse to ``ast.TryStar`` instead of ``ast.Try``."""
+
+    def setup_method(self):
+        clear_graph_cache()
+
+    def teardown_method(self):
+        temp_dir = getattr(self, "_temp_dir", None)
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def _edges(self, service_source: str) -> dict[str, Edge]:
+        temp_root = Path(__file__).resolve().parent / ".tmp"
+        temp_root.mkdir(exist_ok=True)
+        project_root = temp_root / f"project_{uuid4().hex}"
+        self._temp_dir = project_root
+        package_dir = project_root / "sample_project"
+        package_dir.mkdir(parents=True)
+        (package_dir / "__init__.py").write_text("", encoding="utf-8")
+        (package_dir / "fast_model.py").write_text("class FastUser:\n    pass\n", encoding="utf-8")
+        (package_dir / "fallback_model.py").write_text(
+            "class FallbackUser:\n    pass\n", encoding="utf-8"
+        )
+        (package_dir / "service.py").write_text(service_source, encoding="utf-8")
+
+        service_path = os.path.abspath(package_dir / "service.py").replace("\\", "/")
+        return {
+            os.path.basename(edge.target) if not edge.external else edge.target: edge
+            for edge in extract_graph(str(project_root))
+            if edge.source == service_path and edge.target != service_path
+        }
+
+    @pytest.mark.parametrize("exception_name", ["ImportError", "ModuleNotFoundError"])
+    def test_import_error_except_star_marks_imports_conditional(self, exception_name):
+        edges = self._edges(
+            "\n".join(
+                [
+                    "try:",
+                    "    from sample_project.fast_model import FastUser",
+                    f"except* {exception_name}:",
+                    "    from sample_project.fallback_model import FallbackUser",
+                    "",
+                ]
+            )
+        )
+
+        assert set(edges) == {"fast_model.py", "fallback_model.py"}
+        for edge in edges.values():
+            assert ImportKind.CONDITIONAL_IMPORT in edge.import_kinds
+            assert ImportKind.FROM_IMPORT in edge.import_kinds
+
+    def test_other_except_star_handler_is_not_conditional(self):
+        edges = self._edges(
+            "\n".join(
+                [
+                    "try:",
+                    "    from sample_project.fast_model import FastUser",
+                    "except* ValueError:",
+                    "    from sample_project.fallback_model import FallbackUser",
+                    "",
+                ]
+            )
+        )
+
+        assert set(edges) == {"fast_model.py", "fallback_model.py"}
+        for edge in edges.values():
+            assert ImportKind.CONDITIONAL_IMPORT not in edge.import_kinds
+
+    def test_mixed_except_star_handlers_only_mark_the_import_error_handler(self):
+        edges = self._edges(
+            "\n".join(
+                [
+                    "try:",
+                    "    from sample_project.fast_model import FastUser",
+                    "except* ImportError:",
+                    "    from sample_project.fallback_model import FallbackUser",
+                    "except* ValueError:",
+                    "    import json",
+                    "finally:",
+                    "    import os",
+                    "",
+                ]
+            )
+        )
+
+        assert ImportKind.CONDITIONAL_IMPORT in edges["fast_model.py"].import_kinds
+        assert ImportKind.CONDITIONAL_IMPORT in edges["fallback_model.py"].import_kinds
+        assert ImportKind.CONDITIONAL_IMPORT not in edges["json"].import_kinds
+        assert ImportKind.CONDITIONAL_IMPORT not in edges["os"].import_kinds
 
 
 class TestIgnoreDirectives:

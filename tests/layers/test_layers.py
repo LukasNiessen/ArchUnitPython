@@ -112,7 +112,14 @@ class TestLayeredArchitecture:
             if isinstance(v, LayerDependencyViolation)
         ] == [("api", "infra", "routes.py")]
 
-    def test_a_file_in_a_layer_that_does_not_parse_is_reported(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("options", "reported"),
+        [(None, ["routes.py"]), (CheckOptions(allow_unparsable_files=True), [])],
+        ids=["reported", "allowed"],
+    )
+    def test_a_file_in_a_layer_that_does_not_parse_is_reported(
+        self, tmp_path, options, reported
+    ):
         for relative_path, content in {
             "app/__init__.py": "",
             "app/api/__init__.py": "",
@@ -133,15 +140,15 @@ class TestLayeredArchitecture:
             .defined_by_folder("**/infra/**")
             .where_layer("api")
             .may_not_depend_on_layers("infra")
-            .check()
+            .check(options)
         )
 
         # tool.py is in no layer, so this rule does not need it.
         assert [
-            (type(v).__name__, os.path.basename(v.file_path))
+            os.path.basename(v.file_path)
             for v in violations
             if isinstance(v, UnparsableFileViolation)
-        ] == [("UnparsableFileViolation", "routes.py")]
+        ] == reported
 
     def test_layer_violations_format_cleanly(self):
         violations = (

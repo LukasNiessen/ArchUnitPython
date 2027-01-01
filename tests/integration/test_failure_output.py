@@ -463,8 +463,21 @@ def test_unparsable_file_golden_has_no_closing_note():
         "  1. Unparsable file: this rule cannot check it\n"
         "     app/ui/broken.py:3:12   SyntaxError: invalid syntax\n"
         f"     Python {platform.python_version()} cannot parse this file. Run the tests with the "
-        "Python version the project targets, fix the file, or exclude it in .archignore."
+        "Python version the project targets, fix the file, or exclude it in .archignore. If the "
+        "file is meant for newer Python versions only, CheckOptions(allow_unparsable_files=True) "
+        "skips files that do not parse."
     )
+
+
+def test_files_that_do_not_parse_get_the_advice_once():
+    for name in ("broken.py", "broken_too.py", "broken_as_well.py"):
+        Path(f"app/ui/{name}").write_text("def broken(:\n    pass\n", encoding="utf-8")
+    rule = project_files(".").in_folder("**/ui").should_not().depend_on_files().in_folder("**/db")
+
+    output = failure(rule)
+
+    assert output.count("Unparsable file: this rule cannot check it") == 3
+    assert output.count("cannot parse this file") == 1
 
 
 def test_empty_cycle_test_golden_says_the_files_do_not_depend_on_each_other():

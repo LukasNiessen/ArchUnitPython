@@ -389,7 +389,9 @@ class CycleFreeFileCondition(RuleRationaleMixin):
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
         unparsable: list[Violation] = list(
-            unparsable_files(graph, lambda path: matches_all_patterns(path, self._filters))
+            unparsable_files(
+                graph, lambda path: matches_all_patterns(path, self._filters), options
+            )
         )
         edges = project_edges(graph, per_internal_edge())
 
@@ -448,7 +450,7 @@ class DependOnFileCondition(RuleRationaleMixin):
             self._project_path, self._subject_filters, options=options
         )
         unparsable = unparsable_files(
-            graph, lambda path: matches_all_patterns(path, self._subject_filters)
+            graph, lambda path: matches_all_patterns(path, self._subject_filters), options
         )
         # A typo in either selection would make the rule check nothing.
         files = analysed_files(self._project_path, options=options)
@@ -540,7 +542,7 @@ class TransitiveDependOnFileCondition(RuleRationaleMixin):
         ]
         if empty:
             unparsable = unparsable_files(
-                graph, lambda path: path in unknown_files and self._is_subject(path)
+                graph, lambda path: path in unknown_files and self._is_subject(path), options
             )
             return [*unparsable, *empty]
 
@@ -552,7 +554,7 @@ class TransitiveDependOnFileCondition(RuleRationaleMixin):
             unknown_files,
         )
         # A file on the way whose dependencies are unknown could hide a chain.
-        unparsable = unparsable_files(graph, lambda path: path in search.unknown_files)
+        unparsable = unparsable_files(graph, lambda path: path in search.unknown_files, options)
         return [*unparsable, *search.violations]
 
 
@@ -570,16 +572,29 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
         self._subject_filters = subject_filters
         self._module_filters = module_filters
         self._is_negated = is_negated
+        self._standard_library = False
 
     def matching(self, module_name: Pattern) -> "DependOnExternalModuleCondition":
         """Add another external module pattern using OR semantics."""
         self._module_filters.append(RegexFactory.module_matcher(module_name))
         return self
 
+    def or_standard_library(self) -> "DependOnExternalModuleCondition":
+        """Also match every module of Python's standard library.
+
+        In an allow-list, files may then use the standard library as well as the
+        listed modules: ``should().depend_on_external_modules().matching("pydantic")
+        .or_standard_library()``. In a ``should_not()`` rule, the standard library is
+        forbidden as well. The standard library is the running Python's, plus the
+        modules that the other supported versions add or have removed.
+        """
+        self._standard_library = True
+        return self
+
     def _describe(self) -> RuleDescription:
         verb = "should not depend on" if self._is_negated else "should only depend on"
         modules = " or ".join(written_pattern(filter_) for filter_ in self._module_filters)
-        if not self._is_negated:
+        if self._standard_library:
             modules += " or the standard library"
         subjects = describe_selection("files", self._subject_filters)
         return RuleDescription(
@@ -604,13 +619,14 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
 
         return [
             *unparsable_files(
-                graph, lambda path: matches_all_patterns(path, self._subject_filters)
+                graph, lambda path: matches_all_patterns(path, self._subject_filters), options
             ),
             *gather_depend_on_external_module_violations(
                 edges,
                 self._subject_filters,
                 self._module_filters,
                 self._is_negated,
+                standard_library=self._standard_library,
             ),
         ]
 

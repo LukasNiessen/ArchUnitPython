@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 
 from archunitpython.common.types import Filter, Pattern, PatternMatchingOptions
@@ -27,6 +28,17 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     body = _segments_to_regex(pattern[1:] if anchored else pattern, "/")
     start = "^/" if anchored else "(?:^|/)"
     return re.compile(f"{start}{body}\\Z", re.DOTALL)
+
+
+@functools.lru_cache(maxsize=512)
+def relative_path_glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a glob that matches a whole path relative to a folder, as in ``.archignore``.
+
+    The syntax is that of rule globs: ``**`` as a whole segment matches zero or
+    more folders, ``*`` and ``?`` stay within one. Use ``match()``, which anchors
+    the glob at the start of the path.
+    """
+    return re.compile(f"{_segments_to_regex(pattern, '/')}\\Z", re.DOTALL)
 
 
 def _module_glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -104,7 +116,12 @@ def _segment_to_regex(segment: str, separator: str) -> str:
 
 
 def _character_class(pattern: str, i: int, j: int, separator: str) -> str:
-    """Translate the character class ``pattern[i:j]`` (between brackets), like fnmatch."""
+    """Translate the character class ``pattern[i:j]`` (between brackets), like fnmatch.
+
+    Adapted from ``fnmatch._translate`` in CPython (``Lib/fnmatch.py``, Python
+    Software Foundation License); the changes keep a negated class within one
+    segment.
+    """
     stuff = pattern[i:j]
     if "-" not in stuff:
         stuff = stuff.replace("\\", r"\\")

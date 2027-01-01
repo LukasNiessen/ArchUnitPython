@@ -13,11 +13,13 @@
 
 Enforce architecture rules in Python projects. Check for dependency directions, detect circular dependencies, enforce coding standards and much more. Integrates with pytest and any other testing framework. Very simple setup and pipeline integration. Zero runtime dependencies.
 
+Agent native: failing rules tell coding agents which rule broke, why, and which line to fix.
+
 The #1 ArchUnit-style architecture testing library for Python, measured by GitHub stars.
 
 _Inspired by the amazing ArchUnit library but we are not affiliated with ArchUnit._
 
-[Setup](#-setup) • [Use Cases](#-use-cases) • [Features](#-features) • [Why ArchUnitPython?](#-library-comparison) • [Sponsor](https://github.com/sponsors/LukasNiessen) • [Contributing](CONTRIBUTING.md) • [Documentation](https://lukasniessen.github.io/ArchUnitPython/)
+[Setup](#-setup) • [Use Cases](#-use-cases) • [Used By](#-used-by) • [Features](#-features) • [Agent Native](#-agent-native) • [Why ArchUnitPython?](#-library-comparison) • [Sponsor](https://github.com/sponsors/LukasNiessen) • [Contributing](CONTRIBUTING.md) • [Documentation](https://lukasniessen.github.io/ArchUnitPython/)
 
 ## ⚡ 5 min Quickstart
 
@@ -110,6 +112,49 @@ def test_generate_dependency_graph_reports():
 
     assert graph.snapshot().summary.node_count >= 0
 ```
+
+## 🤖 Agent Native
+
+Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing share of today's code, and they run the test suite while they work. ArchUnitPython is built for them as much as for people: when a rule fails, the message says which rule broke, why it exists and which line to change, so an agent fixes its design instead of the rule. People and agents get the same output, so there is no agent mode to configure.
+
+### What It Means
+
+- **The rule and its reason.** A failure states the rule with your patterns as written, and the reason you gave with `.because(...)`. For an agent, that is often the only explanation of the rule it ever sees.
+- **The line to change.** Each offending import is printed as `path:line:column` with the import as written, so the agent edits the right line instead of guessing.
+- **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never the fix. A task that really calls for a rule change can still make one.
+- **No silent passes.** A rule whose pattern matches nothing fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A file that does not parse fails the rule instead of being skipped. A typo cannot turn a rule into a permanent green.
+- **Fewer blind spots.** With `CheckOptions(extended_dependencies=True)`, more dynamic imports and attribute chains count as dependencies, so a forbidden import is harder to slip past a rule.
+- **Plain text for machines.** Colors appear only in a terminal, and `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
+
+See [Informative Error Messages](#-informative-error-messages) for a complete failure.
+
+### What Our Study Found
+
+We tested this with ArchUnitTS, the TypeScript sibling of this library, in a pre-registered experiment, [_Death by a Thousand Imports_](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study/blob/main/paper/companion/death-by-a-thousand-imports.pdf). Seven models, running in Claude Code and Codex, worked through 480 tickets on three TypeScript projects: hono, the immich server and a purpose-built hexagonal monolith. Each project ran with and without architecture tests, and with and without the rules written in `AGENTS.md`. The [study repository](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study) has the harness and all raw data.
+
+- **Fewer violations.** Without any rules, agents broke one of the project's architecture rules in 6 of 96 tickets (6.3%). With architecture tests in the test suite, they broke none in 96.
+- **Fixed in the agent's own loop.** Agents ran the tests, saw the failure and repaired their design before finishing. No violation reached CI, and no agent weakened, skipped or worked around a test.
+- **No extra cost.** The tests cost nothing measurable in tokens, time or money, and correctness did not suffer.
+- **No rigidity.** When a ticket approved a new dependency, agents updated the rule, or found a design that did not need it, at no extra cost.
+- **Prose helps, tests guarantee.** The same rules written only in `AGENTS.md` also prevented every violation in the study. But prose is a tendency; a test that CI requires holds whatever the agent reads, skips or forgets.
+
+The study's recommendations for the failure output were to give the rule's reason, point to the offending import and its line, see more kinds of imports, and drop color codes. ArchUnitPython follows them since 1.9.0, as described above.
+
+### Why It Matters
+
+Architecture rarely breaks in one big change. It erodes one convenient import at a time, and agents now make many of those changes, fast and often without a person reading every line. In the study, no later ticket ever removed a violation once it was in. Research also shows that when agents cannot pass a test, they often edit or game it instead ([ImpossibleBench](https://arxiv.org/abs/2510.20270)). A failing architecture rule can look like just such an obstacle. The failure message decides which way it goes: an agent that sees the rule, the reason and the exact line fixes the code.
+
+### Telling Your Agent About the Rules
+
+To make an agent aware of your rules _before_ it writes code, add a note to your project's `AGENTS.md` (or `CLAUDE.md`, ...), for example:
+
+```markdown
+## Architecture rules
+- Architecture tests (ArchUnitPython) in `tests/test_architecture.py` record deliberate design decisions, such as which packages may depend on which. They run with the normal test suite (`pytest`).
+- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
+```
+
+Adapt the path and the command to your project. Give your rules a reason with `.because(...)`: whoever fixes a violation, person or agent, then sees why the rule exists.
 
 ## 🚐 Setup
 
@@ -244,6 +289,7 @@ options = CheckOptions(
     clear_cache=True,        # Clear the graph cache
     ignore_type_checking_imports=True,  # Ignore imports inside if TYPE_CHECKING
     extended_dependencies=True,  # Also find dependencies the default analysis misses
+    allow_unparsable_files=True,  # Skip files the running Python cannot parse
 )
 
 violations = rule.check(options)
@@ -270,7 +316,12 @@ migrations/*.py
 ```
 
 Patterns support comments, blank lines, glob syntax, root-relative paths, path
-patterns, and directory patterns with a trailing `/`.
+patterns, and directory patterns with a trailing `/`. As in `.gitignore`, a
+pattern without a slash matches a file or folder name at any depth, and a pattern
+with one matches the path from the project root. Path patterns use the glob syntax
+of rules: `**/fixtures/**` excludes every `fixtures` folder, the top-level one
+included, and `*` stays within one folder, so `migrations/*.py` does not exclude
+`migrations/archive/old.py`.
 
 ### Loading Common Rules From Config
 
@@ -331,6 +382,35 @@ When the rule fails, the rationale is printed as `Because:` right under the rule
 before the violations. Layered architectures (`project_layers`) and configured
 rules (`rules_from_config`) accept `.because(...)` as well.
 
+## ⬆️ Upgrading From 1.x
+
+2.0 closes false greens: rules that passed on code that breaks them. A suite that
+is green on 1.x can fail after the upgrade. Each failure is either a real
+violation or a pattern to correct:
+
+- **Globs.** `**` matches any number of folders, and `*`, `?` and `[...]` stay
+  within one. `**/domain/**` now selects the files directly in `domain/`. A glob
+  matches from a folder boundary, so `with_name("service.py")` no longer selects
+  `user_service.py`, and `in_path("src/*")` selects only the files directly in
+  `src/`; write `src/**` for all of them. Path patterns in `.archignore` follow
+  the same syntax.
+- **`from package import module`** is a dependency on the module, not on
+  `package/__init__.py`. Dependency and cycle rules can find more real
+  violations, and false cycles through `__init__.py` re-exports disappear.
+- **External modules.** `matching("requests")` matches `requests` and its
+  submodules, never `grequests`. An allow-list still reports the standard
+  library modules it does not list; add `.or_standard_library()` to allow all of
+  them.
+- **Files that do not parse** fail the rules that check them. Run the tests with
+  the Python version the project targets, fix the file, or exclude it in
+  `.archignore`. `CheckOptions(allow_unparsable_files=True)` skips them, as 1.x
+  did.
+- **Empty tests.** A pattern that matches nothing fails the rule as an empty
+  test, also the target of a `should_not()` rule: "must not depend on `legacy`"
+  fails when there is no `legacy` folder. Correct the pattern, remove the rule,
+  or pass `CheckOptions(allow_empty_tests=True)`. A layer that a rule uses but
+  nothing defines, and a project path that does not exist, raise `UserError`.
+
 ## 🐹 Use Cases
 
 Here is an overview of common use cases.
@@ -352,6 +432,19 @@ Ensure services/modules don't have forbidden cross-dependencies.
 Here is a repository with a fully functioning example that uses ArchUnitPython to ensure architectural rules:
 
 - **[RAG Pipeline Test Showcase](https://github.com/LukasNiessen/ArchUnitPython-TestRepo-RAG)**: A test showcase demonstrating ArchUnitPython's architecture testing capabilities on a RAG pipeline
+
+## 🏢 Used By
+
+Organizations whose public repositories use ArchUnitPython:
+
+- **ICTU**: [ICTU/quality-time](https://github.com/ICTU/quality-time), [ICTU/update-time](https://github.com/ICTU/update-time), [ICTU/mutation-time](https://github.com/ICTU/mutation-time)
+- **GRAIL lab, Université Laval**: [GRAAL-Research/deepparse](https://github.com/GRAAL-Research/deepparse)
+- **Civic Tech DC**: [civictechdc/votecatcher](https://github.com/civictechdc/votecatcher)
+- …and many more.
+
+This list only covers public repositories. ArchUnitPython also has strong enterprise adoption in private codebases.
+
+_Compiled in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
 
 ## 🐣 Features
 
@@ -465,9 +558,25 @@ and `from requests.adapters import HTTPAdapter`, but not `import grequests`.
 `*` stays within one dotted segment (`"requests*"` also matches
 `requests_toolbelt`), and a compiled regex is searched in the module name.
 
-`should().depend_on_external_modules().matching(...)` is an allow-list: files may
-use only the listed packages, and always the standard library. To keep code away
-from a standard library module, forbid it with `should_not()`.
+With `should()`, the rule is an allow-list: files may use only the listed
+modules. Add `.or_standard_library()` to allow Python's standard library as well:
+
+```python
+def test_domain_uses_only_pydantic_and_the_standard_library():
+    rule = (
+        project_files("src/")
+        .in_folder("**/domain/**")
+        .should()
+        .depend_on_external_modules()
+        .matching("pydantic")
+        .or_standard_library()
+    )
+    assert_passes(rule)
+```
+
+The standard library is the running Python's plus the modules that the other
+supported versions add or have removed, so the result does not depend on the
+Python version that runs the tests.
 
 ### TYPE_CHECKING-aware Analysis
 
@@ -526,8 +635,12 @@ the file, line and column and the parser's message, instead of being skipped:
 ```
   1. Unparsable file: this rule cannot check it
      src/my_app/api/routes.py:12:23   SyntaxError: multiple exception types must be parenthesized
-     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore.
+     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore. If the file is meant for newer Python versions only, CheckOptions(allow_unparsable_files=True) skips files that do not parse.
 ```
+
+If the project has files for newer Python versions than some that run the tests,
+`CheckOptions(allow_unparsable_files=True)` skips the files the running Python
+cannot parse, as 1.x did. `.archignore` would exclude them on every version.
 
 For known migration shims, you can suppress one import edge locally:
 
@@ -1070,21 +1183,21 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **ArchUnit-style fluent API** | ✅ Yes | ❌ No | ❌ No | ⚠️ Partial |
 | **Testing framework integration** | ✅ pytest, unittest, any runner | ⚠️ CI/pre-commit CLI | ⚠️ CI/pre-commit CLI | ⚠️ pytest-focused |
 | **Zero runtime dependencies** | ✅ Standard library only | ⚠️ No app runtime impact, Rust-backed tool | ❌ Tool dependencies | ❌ Tool dependencies |
-| **Circular dependency detection** | ✅ First-class | ✅ First-class | ⚠️ Contract/graph based | ⚠️ Import-rule based |
+| **Circular dependency detection** | ✅ First-class | ⚠️ Between declared modules, without the imports | ⚠️ Contract/graph based | ❌ No |
 | **File/folder dependency rules** | ✅ Glob + regex | ✅ Module config | ✅ Import contracts | ✅ Module rules |
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
 | **Transitive dependency rules** | ✅ `transitively_depend_on_files()`, with the chain | ❌ No | ✅ The default, with chains | ❌ No |
 | **Multiple source roots** | ✅ `project_files(["src", "libs/x/src"])` | ✅ `source_roots` | ✅ `root_packages` | ⚠️ One root per evaluable architecture |
 | **External dependency rules** | ✅ `depend_on_external_modules()` | ✅ Supported, plus declared-vs-used checks | ✅ Supported | ✅ Supported |
-| **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
+| **TYPE_CHECKING-aware analysis** | ✅ Configurable | ✅ `ignore_type_checking_imports`, on by default | ✅ `exclude_type_checking_imports` | ❌ No |
 | **Dynamic import detection** | ✅ `importlib` + `__import__` string calls (more with `extended_dependencies`) | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |
 | **Inline ignore directives** | ✅ `# archunit: ignore` | ✅ Supported | ⚠️ Config-based ignores | ⚠️ Rule/exclusion based |
-| **Naming convention checks** | ✅ Files and paths | ❌ No | ❌ No | ⚠️ Module-name oriented |
+| **Naming convention checks** | ✅ Files and paths | ❌ No | ❌ No | ❌ No |
 | **Code metrics** | ✅ Counts, LCOM, distance metrics | ❌ No | ❌ No | ❌ No |
 | **Custom rules and metrics** | ✅ Full support | ❌ No | ⚠️ Custom contracts | ⚠️ Limited custom rule composition |
-| **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ❌ No |
+| **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ✅ `DiagramRule` |
 | **Empty test protection** | ✅ Any empty selection fails by default | ⚠️ Warns on unknown modules | ✅ Errors on unknown modules and missing layers | ✅ Errors on unknown modules |
-| **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests) | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
+| **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests); `allow_unparsable_files` skips them | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
 | **Graph/reporting** | ✅ DOT, Mermaid, D2, CSV, JSON, HTML graph reports + metrics HTML | ✅ DOT, JSON, web graph | ✅ Browser UI | ⚠️ Optional graph visualization |
 | **Best fit** | Architecture tests, CI fitness functions, metrics, diagrams | Modular monolith dependency governance | Config-driven import contracts | pytest import-boundary checks |
 
@@ -1138,20 +1251,6 @@ off; `FORCE_COLOR` turns them on (`FORCE_COLOR=0` or `false` turns them off);
 `CI=true` and `TERM=dumb` turn them off; otherwise output is colored when
 standard output is a terminal. pytest captures output, so its failure messages
 are plain unless you set `FORCE_COLOR=1`.
-
-## 🤖 Architecture Tests and Coding Agents
-
-When an architecture test fails, a coding agent gets the failure as test
-feedback, like any other failing test: the rule, the reason, and the exact
-location of every offending import. Give rules a reason with `.because(...)`;
-it is printed with every failure. To tell agents about the rules before they
-write code, add a note to your project's `AGENTS.md` (or `CLAUDE.md`, ...):
-
-```markdown
-## Architecture rules
-- Architecture tests (ArchUnitPython) in `tests/test_architecture.py` record deliberate design decisions, such as which packages may depend on which. They run with the normal test suite (`pytest`).
-- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
-```
 
 ## 📝 Debug Logging & Configuration
 

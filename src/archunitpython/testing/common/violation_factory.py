@@ -176,6 +176,7 @@ def _empty_test(violation: EmptyTestViolation) -> list[Line]:
 
 
 def _unparsable(violation: UnparsableFileViolation) -> list[Line]:
+    """The kind, the file and the parser's message, then the advice as the last line."""
     location = ""
     if violation.line is not None:
         location = f":{violation.line}"
@@ -187,7 +188,8 @@ def _unparsable(violation: UnparsableFileViolation) -> list[Line]:
         hint = (
             f"Python {violation.python_version} cannot parse this file. Run the tests with "
             "the Python version the project targets, fix the file, or exclude it in "
-            ".archignore."
+            ".archignore. If the file is meant for newer Python versions only, "
+            "CheckOptions(allow_unparsable_files=True) skips files that do not parse."
         )
     return [
         _kind("Unparsable file: this rule cannot check it"),

@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from archunitpython.common.assertion.empty_test import CLASS, FILE, empty_selection
-from archunitpython.common.assertion.unparsable import unparsable_file
+from archunitpython.common.assertion.unparsable import reports_unparsable_files, unparsable_file
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.graph import ParseError
 from archunitpython.common.extraction.source import UnparsableFileError, parse_source
@@ -125,13 +125,13 @@ def _log_metric_value(
 
 
 def _get_filtered_classes(
-    project_path: str | None, filters: list[Filter]
+    project_path: str | None, filters: list[Filter], options: CheckOptions | None
 ) -> tuple[list[ClassInfo], list[Violation]]:
     """Return the selected classes, and a violation for each selected file that does
     not parse (its classes are unknown, so class-name filters do not apply to it)."""
     classes, errors = _extract_class_info(project_path)
     file_filters = [f for f in filters if f.options.target != "classname"]
-    unparsable = _unparsable(errors, file_filters)
+    unparsable = _unparsable(errors, file_filters, options)
     if not filters:
         return classes, unparsable
     return [
@@ -141,7 +141,11 @@ def _get_filtered_classes(
     ], unparsable
 
 
-def _unparsable(errors: dict[str, ParseError], filters: list[Filter]) -> list[Violation]:
+def _unparsable(
+    errors: dict[str, ParseError], filters: list[Filter], options: CheckOptions | None
+) -> list[Violation]:
+    if not reports_unparsable_files(options):
+        return []
     return [
         unparsable_file(path, error)
         for path, error in errors.items()
@@ -256,7 +260,7 @@ class ClassMetricCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes, violations = _get_filtered_classes(self._project_path, self._filters)
+        classes, violations = _get_filtered_classes(self._project_path, self._filters, options)
         # The classes of a file that does not parse are unknown: no empty test then.
         empty = empty_selection(not classes and not violations, self._filters, options, noun=CLASS)
         if empty is not None:
@@ -359,7 +363,8 @@ class FileMetricCondition(RuleRationaleMixin):
                 try:
                     _, tree = parse_source(file_path)
                 except UnparsableFileError as unparsable:
-                    violations.append(unparsable_file(file_path, unparsable.error))
+                    if reports_unparsable_files(options):
+                        violations.append(unparsable_file(file_path, unparsable.error))
                     continue
                 value = calculate_from_tree(tree)
             _log_metric_value(
@@ -491,7 +496,7 @@ class DistanceCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         files, errors = _extract_enhanced_class_info(self._project_path)
-        violations = _unparsable(errors, [])
+        violations = _unparsable(errors, [], options)
 
         for file_result in files:
             dm = calculate_file_distance_metrics(file_result, files)
@@ -534,7 +539,7 @@ class ZoneCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         files, errors = _extract_enhanced_class_info(self._project_path)
-        violations = _unparsable(errors, [])
+        violations = _unparsable(errors, [], options)
 
         for file_result in files:
             dm = calculate_file_distance_metrics(file_result, files)
@@ -631,7 +636,7 @@ class CustomMetricCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes, violations = _get_filtered_classes(self._project_path, self._filters)
+        classes, violations = _get_filtered_classes(self._project_path, self._filters, options)
         # The classes of a file that does not parse are unknown: no empty test then.
         empty = empty_selection(not classes and not violations, self._filters, options, noun=CLASS)
         if empty is not None:
@@ -679,7 +684,7 @@ class CustomAssertionCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes, violations = _get_filtered_classes(self._project_path, self._filters)
+        classes, violations = _get_filtered_classes(self._project_path, self._filters, options)
         # The classes of a file that does not parse are unknown: no empty test then.
         empty = empty_selection(not classes and not violations, self._filters, options, noun=CLASS)
         if empty is not None:

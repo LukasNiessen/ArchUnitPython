@@ -291,7 +291,7 @@ class TestByteOrderMark:
 class TestUnparsableFiles:
     BROKEN = "class Model:\n    def save(self):\n        pass\n\ndef broken(:\n    pass\n"
 
-    @pytest.mark.parametrize(
+    RULES = pytest.mark.parametrize(
         "rule_for",
         [
             lambda selected: selected.count().method_count().should_be_below(10),
@@ -303,6 +303,8 @@ class TestUnparsableFiles:
         ],
         ids=["class count", "lcom", "custom", "statements", "distance", "zone"],
     )
+
+    @RULES
     def test_metric_rules_report_a_file_they_measure_that_does_not_parse(
         self, tmp_path, rule_for
     ):
@@ -312,6 +314,16 @@ class TestUnparsableFiles:
 
         assert [type(v) for v in violations] == [UnparsableFileViolation]
         assert (violations[0].line, violations[0].column) == (5, 12)
+
+    @RULES
+    def test_allow_unparsable_files_skips_it(self, tmp_path, rule_for):
+        (tmp_path / "model.py").write_text(self.BROKEN, encoding="utf-8")
+
+        violations = rule_for(metrics(str(tmp_path))).check(
+            CheckOptions(allow_unparsable_files=True)
+        )
+
+        assert not any(isinstance(v, UnparsableFileViolation) for v in violations)
 
     def test_class_name_filters_do_not_hide_a_file_that_does_not_parse(self, tmp_path):
         (tmp_path / "model.py").write_text(self.BROKEN, encoding="utf-8")

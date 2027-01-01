@@ -15,6 +15,7 @@ from archunitpython.common.assertion.violation import (
     UnparsableFileViolation,
 )
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
+from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.files.assertion.custom_file_logic import CustomFileViolation
 from archunitpython.files.assertion.cycle_free import ViolatingCycle
 from archunitpython.files.assertion.depend_on_external_modules import (
@@ -226,6 +227,22 @@ class TestUnparsableFiles:
         assert [type(v) for v in rule.check()] == [ViolatingFileDependency]
 
     @pytest.mark.parametrize(
+        "rule_for",
+        [
+            lambda files: files.should().have_no_cycles(),
+            lambda files: files.should_not().depend_on_external_modules().matching("os"),
+            lambda files: files.should_not().depend_on_files().in_folder("**/db"),
+        ],
+        ids=["cycles", "external", "depend on files"],
+    )
+    def test_allow_unparsable_files_skips_it(self, tmp_path, rule_for):
+        rule = rule_for(project_files(self._project(tmp_path)).in_folder("**/ui"))
+
+        violations = rule.check(CheckOptions(allow_unparsable_files=True))
+
+        assert not any(isinstance(v, UnparsableFileViolation) for v in violations)
+
+    @pytest.mark.parametrize(
         ("source", "since"),
         [
             # PEP 758: except without parentheses, Python 3.14.
@@ -300,33 +317,38 @@ class TestDependOnExternalModules:
             "typing",
         }
 
-    def test_positive_external_dependency_rule_acts_as_allowlist(self, tmp_path):
-        _write(
-            tmp_path,
-            {
-                "app/__init__.py": "",
-                "app/client.py": "import requests\nimport httpx\nfrom requests import Session\n",
-            },
-        )
+    def test_positive_external_dependency_rule_acts_as_allowlist(self):
         rule = (
-            project_files(str(tmp_path)).should().depend_on_external_modules().matching("requests")
+            project_files(FIXTURES_DIR)
+            .in_folder("**/utils*")
+            .should()
+            .depend_on_external_modules()
+            .matching("typing")
         )
         violations = rule.check()
         dep_violations = [v for v in violations if isinstance(v, ViolatingExternalModuleDependency)]
-        assert {v.dependency.target_label for v in dep_violations} == {"httpx"}
+        assert {v.dependency.target_label for v in dep_violations} == {
+            "json",
+            "os",
+        }
 
-    def test_an_allowlist_always_allows_the_standard_library(self, tmp_path):
+    def test_or_standard_library_allows_the_standard_library_too(self, tmp_path):
         _write(
             tmp_path,
             {
                 "app/__init__.py": "",
                 "app/models.py": "from __future__ import annotations\n"
                 "import dataclasses\nimport os.path\nfrom typing import Any\n"
-                "import importlib\nimport tomllib\nimport distutils\nimport attrs\n",
+                "import importlib\nimport tomllib\nimport distutils\nimport attrs\n"
+                "import pydantic\n",
             },
         )
         rule = (
-            project_files(str(tmp_path)).should().depend_on_external_modules().matching("pydantic")
+            project_files(str(tmp_path))
+            .should()
+            .depend_on_external_modules()
+            .matching("pydantic")
+            .or_standard_library()
         )
         violations = rule.check()
         assert [
@@ -341,7 +363,27 @@ class TestDependOnExternalModules:
             "standard library\n"
         ) in str(failure.value)
 
-    def test_a_denylist_can_forbid_standard_library_modules(self, tmp_path):
+    def test_a_denylist_with_or_standard_library_forbids_the_standard_library(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "app/__init__.py": "",
+                "app/shell.py": "import subprocess\nimport requests\nimport attrs\n",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path))
+            .should_not()
+            .depend_on_external_modules()
+            .matching("requests")
+            .or_standard_library()
+        )
+        assert sorted(v.dependency.target_label for v in rule.check()) == [
+            "requests",
+            "subprocess",
+        ]
+
+    def test_a_denylist_can_forbid_one_standard_library_module(self, tmp_path):
         _write(tmp_path, {"app/__init__.py": "", "app/shell.py": "import subprocess\n"})
         rule = (
             project_files(str(tmp_path))

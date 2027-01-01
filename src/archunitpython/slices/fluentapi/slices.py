@@ -31,8 +31,8 @@ from archunitpython.slices.assertion.admissible_edges import (
     gather_violations,
 )
 from archunitpython.slices.projection.slicing_projections import (
-    _extract_slice,
     compile_slice_pattern,
+    extract_slice,
     slice_by_pattern,
     slice_by_regex,
 )
@@ -215,7 +215,7 @@ class PositiveSliceCondition(RuleRationaleMixin):
         edges = project_edges(graph, mapper)
 
         return [
-            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex), options),
             *gather_positive_violations(edges, rules, contained_nodes, self._coherence_options),
         ]
 
@@ -267,7 +267,7 @@ class NegativeSliceCondition(RuleRationaleMixin):
 
         forbidden_rule = Rule(source=self._source, target=self._target)
         return [
-            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex), options),
             *gather_violations(edges, [forbidden_rule]),
         ]
 
@@ -295,7 +295,7 @@ def _slice_of(pattern: str | None, regex: re.Pattern[str] | None) -> Callable[[s
         compiled = regex
     else:
         return lambda path: path
-    return lambda path: _extract_slice(normalize_path(path), compiled)
+    return lambda path: extract_slice(normalize_path(path), compiled)
 
 
 def _empty_slices(

@@ -50,7 +50,7 @@ _STANDARD_LIBRARY = frozenset(sys.stdlib_module_names) | {
 }
 
 
-def is_standard_library_module(module_name: str) -> bool:
+def _is_standard_library_module(module_name: str) -> bool:
     """Return whether a dotted module name belongs to Python's standard library."""
     return module_name.split(".", 1)[0] in _STANDARD_LIBRARY
 
@@ -68,13 +68,15 @@ def gather_depend_on_external_module_violations(
     subject_filters: list[Filter],
     module_filters: list[Filter],
     is_negated: bool,
+    *,
+    standard_library: bool = False,
 ) -> list[Violation]:
     """Check if files depend on forbidden/allowed external modules.
 
     Subject filters use AND semantics. Module filters use OR semantics, which
     makes it possible to express useful allowlists or blocklists for external
-    module names. An allowlist (``is_negated=False``) always allows the standard
-    library.
+    module names. With ``standard_library``, every standard library module
+    matches as well: an allowlist allows it, a blocklist forbids it.
     """
     violations: list[Violation] = []
 
@@ -85,11 +87,9 @@ def gather_depend_on_external_module_violations(
         if not source_matches:
             continue
 
-        target_matches = (
-            any(matches_pattern(edge.target_label, filter_) for filter_ in module_filters)
-            if module_filters
-            else False
-        )
+        target_matches = any(
+            matches_pattern(edge.target_label, filter_) for filter_ in module_filters
+        ) or (standard_library and _is_standard_library_module(edge.target_label))
 
         if is_negated:
             if target_matches:
@@ -97,7 +97,7 @@ def gather_depend_on_external_module_violations(
                     ViolatingExternalModuleDependency(dependency=edge, is_negated=True)
                 )
         else:
-            if not target_matches and not is_standard_library_module(edge.target_label):
+            if not target_matches:
                 violations.append(
                     ViolatingExternalModuleDependency(dependency=edge, is_negated=False)
                 )
