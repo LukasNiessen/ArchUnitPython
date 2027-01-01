@@ -25,6 +25,19 @@ def unparsable_file(file_path: str, error: ParseError) -> UnparsableFileViolatio
     )
 
 
+def selected_unparsable_files(
+    graph: Iterable[Edge], is_checked: Callable[[str], bool]
+) -> list[UnparsableFileViolation]:
+    """Return a violation for each file of the graph that did not parse and that the
+    rule checks (``is_checked(path)``), also when the options skip such files: a
+    skipped file is still part of the selection, so it is no empty test."""
+    return [
+        unparsable_file(edge.source, edge.parse_error)
+        for edge in graph
+        if edge.parse_error is not None and edge.source == edge.target and is_checked(edge.source)
+    ]
+
+
 def unparsable_files(
     graph: Iterable[Edge],
     is_checked: Callable[[str], bool],
@@ -34,8 +47,4 @@ def unparsable_files(
     rule checks (``is_checked(path)``); none if the options skip such files."""
     if not reports_unparsable_files(options):
         return []
-    return [
-        unparsable_file(edge.source, edge.parse_error)
-        for edge in graph
-        if edge.parse_error is not None and edge.source == edge.target and is_checked(edge.source)
-    ]
+    return selected_unparsable_files(graph, is_checked)

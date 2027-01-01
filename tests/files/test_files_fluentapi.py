@@ -240,7 +240,10 @@ class TestUnparsableFiles:
 
         violations = rule.check(CheckOptions(allow_unparsable_files=True))
 
-        assert not any(isinstance(v, UnparsableFileViolation) for v in violations)
+        # The skipped file is still selected, so the rule is no empty test either.
+        assert not any(
+            isinstance(v, (UnparsableFileViolation, EmptyTestViolation)) for v in violations
+        )
 
     @pytest.mark.parametrize(
         ("source", "since"),

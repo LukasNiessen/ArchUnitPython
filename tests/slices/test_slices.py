@@ -392,6 +392,16 @@ class TestSlicesFluentAPI:
             .check(CheckOptions(allow_unparsable_files=True))
         ) == []
 
+        diagram = "@startuml\ncomponent [cart]\ncomponent [billing]\n@enduml\n"
+        adhere = (
+            project_slices(str(tmp_path))
+            .defined_by("features/(**)/**")
+            .should()
+            .adhere_to_diagram(diagram)
+        )
+        assert [type(v) for v in adhere.check()] == [UnparsableFileViolation]
+        assert adhere.check(CheckOptions(allow_unparsable_files=True)) == []
+
     def test_rule_sentences(self):
         puml_path = os.path.join(FIXTURES_DIR, "architecture.puml")
         positive = (
