@@ -64,9 +64,13 @@ def gather_transitive_dependency_violations(
         outgoing.setdefault(edge.source_label, []).append(edge)
         incoming.setdefault(edge.target_label, []).append(edge.source_label)
 
+    # The searches arrive only at targets of edges. Matching each once, instead of on
+    # every visit of every search, keeps large connected regions fast.
+    objects = {label for label in incoming if is_object(label)}
+    checked = {label for label in incoming if is_subject(label)}
     # Only files from which a forbidden or unknown file can be reached are worth
     # visiting; finding them once keeps each search small.
-    targets = {label for label in incoming if is_object(label)} | set(unknown_files)
+    targets = objects | set(unknown_files)
     leads_to_target = set(targets)
     pending = deque(targets)
     while pending:
@@ -93,11 +97,11 @@ def gather_transitive_dependency_violations(
                     continue
                 visited.add(target)
                 reached_by[target] = edge
-                if is_object(target):
+                if target in objects:
                     reached_objects.append(target)
                 elif target in unknown_files:
                     reached_unknown.add(target)
-                elif not is_subject(target):
+                elif target not in checked:
                     queue.append(target)
         for reached in reached_objects:
             chain: list[ProjectedEdge] = []
