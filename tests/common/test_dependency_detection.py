@@ -203,6 +203,12 @@ class TestImportLocations:
                 sys.setswitchinterval(interval)
             assert warnings.filters == before
 
+    def test_file_with_an_unknown_coding_declaration_is_analysed_as_utf8(self, project):
+        # Python would not import the file, but its imports are still analysed.
+        write(project, "app/ui/view.py", "# -*- coding: no-such-codec -*-\nimport app.db.db\n")
+
+        assert "app/db/db.py" in edges_from(project, "app/ui/view.py")
+
     def test_backslash_continuation_is_joined(self, project):
         write(project, "app/ui/view.py", "from app.db.db import \\\n    query\n")
 
