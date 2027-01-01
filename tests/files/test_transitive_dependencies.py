@@ -143,7 +143,7 @@ class TestTransitiveDependencies:
             ["ui/view.py:1 -> service/orders.py", "service/orders.py:1 -> db/repo.py"]
         ]
 
-    def test_one_chain_for_each_forbidden_file_reached(self, tmp_path):
+    def test_one_chain_for_each_checked_file_to_the_nearest_forbidden_file(self, tmp_path):
         root = _write(
             tmp_path,
             {
@@ -156,9 +156,26 @@ class TestTransitiveDependencies:
 
         violations = _ui_must_not_reach_db(root).in_folder("**/db/**").check()
 
+        # Of two equally near forbidden files, the one imported first.
         assert _chains(root, violations) == [
             ["ui/view.py:1 -> service/orders.py", "service/orders.py:1 -> db/repo.py"],
-            ["ui/view.py:1 -> service/orders.py", "service/orders.py:2 -> db/session.py"],
+        ]
+
+    def test_a_barrel_of_forbidden_files_gives_one_violation_per_checked_file(self, tmp_path):
+        files = {f"ui/page{index}.py": "import infra\n" for index in range(3)}
+        files["infra/__init__.py"] = "".join(f"from infra import m{i}\n" for i in range(4))
+        files.update({f"infra/m{index}.py": "" for index in range(4)})
+        files["service/orders.py"] = "import infra.m3\n"
+        files["ui/direct.py"] = "import service.orders\nimport infra.m2\n"
+        root = _write(tmp_path, files)
+
+        violations = _ui_must_not_reach_db(root).in_path("**/infra/m*.py").check()
+
+        assert sorted(_chains(root, violations)) == [
+            ["ui/direct.py:2 -> infra/m2.py"],
+            ["ui/page0.py:1 -> infra/__init__.py", "infra/__init__.py:1 -> infra/m0.py"],
+            ["ui/page1.py:1 -> infra/__init__.py", "infra/__init__.py:1 -> infra/m0.py"],
+            ["ui/page2.py:1 -> infra/__init__.py", "infra/__init__.py:1 -> infra/m0.py"],
         ]
 
     def test_a_chain_starts_at_the_last_checked_file_on_it(self, tmp_path):
