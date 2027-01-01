@@ -7,6 +7,7 @@ import io
 import os
 import re
 import tokenize
+from collections import deque
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -47,6 +48,16 @@ _IGNORE_DIRECTIVE_REGEX = re.compile(
 # by qualified name.
 _IMPORT_MODULE_FUNCTIONS = frozenset({"importlib.import_module", "import_module"})
 _DUNDER_IMPORT_FUNCTIONS = frozenset({"__import__", "builtins.__import__", "importlib.__import__"})
+
+# The node types that `_extract_located_imports` reads: import statements, calls
+# (dynamic imports), `if TYPE_CHECKING:` and `try` blocks. `try`/`except*`
+# parses to `ast.TryStar` (Python 3.11+).
+_IMPORT_ANALYSIS_NODE_TYPES: tuple[type[ast.AST], ...] = tuple(
+    getattr(ast, name)
+    for name in ("Import", "ImportFrom", "Call", "If", "Try", "TryStar")
+    if hasattr(ast, name)
+)
+_IMPORT_LEAF_NODE_TYPES = frozenset((ast.Import, ast.ImportFrom, ast.Name, ast.Constant))
 
 
 @dataclass(frozen=True)
@@ -96,6 +107,7 @@ class _ExtractionSession:
     extended_dependencies: bool
     edges_by_file: dict[str, list[Edge]] = field(default_factory=dict)
     selected_files: dict[tuple[Filter, ...], list[str]] = field(default_factory=dict)
+    absolute_resolutions: dict[str, tuple[str, bool]] = field(default_factory=dict)
     module_index: dict[str, str] | None = None
     """Dotted module name -> project file, built on first use (extended dependencies)."""
     directory_entries: dict[str, frozenset[str]] = field(default_factory=dict)
@@ -376,7 +388,12 @@ def _extract_file_edges(session: _ExtractionSession, file_path: str) -> list[Edg
         targets = (
             _resolve_extended_import_targets(located_import, file_path, session)
             if extended
-            else _resolve_import_targets(located_import, file_path, session.project_path)
+            else _resolve_import_targets(
+                located_import,
+                file_path,
+                session.project_path,
+                absolute_resolutions=session.absolute_resolutions,
+            )
         )
         for resolved, is_external in targets:
             if resolved and resolved != source_label:
@@ -584,7 +601,7 @@ def _extract_located_imports(file_path: str) -> list[_LocatedImport]:
     imports: list[_LocatedImport] = []
     lines = _SourceLines(source)
     ignore_directives = _find_ignore_directives(source)
-    nodes = list(ast.walk(tree))
+    nodes = _import_analysis_nodes(tree)
     type_checking_ranges = _find_type_checking_ranges(nodes)
     conditional_import_ranges = _find_conditional_import_ranges(nodes)
 
@@ -955,6 +972,23 @@ def _attribute_chain(node: ast.Attribute) -> list[str] | None:
     return [current.id, *reversed(attributes)]
 
 
+def _import_analysis_nodes(tree: ast.AST) -> list[ast.AST]:
+    """Collect import/context nodes in ast.walk order without visiting inert leaves.
+
+    Unknown node types still use the standard child iterator, so new syntax is
+    not silently skipped. Only parser-produced terminal types are pruned.
+    """
+    pending = deque([tree])
+    nodes: list[ast.AST] = []
+    while pending:
+        node = pending.popleft()
+        if isinstance(node, _IMPORT_ANALYSIS_NODE_TYPES):
+            nodes.append(node)
+        if node._fields and type(node) not in _IMPORT_LEAF_NODE_TYPES:
+            pending.extend(ast.iter_child_nodes(node))
+    return nodes
+
+
 def _find_ignore_directives(source: str) -> dict[int, _IgnoreDirective]:
     """Find architecture-ignore directives.
 
@@ -1266,6 +1300,7 @@ def _resolve_import(
     source_file: str,
     project_root: str,
     kind: ImportKind,
+    absolute_resolutions: dict[str, tuple[str, bool]] | None = None,
 ) -> tuple[str, bool]:
     """Resolve an import name to an absolute file path.
 
@@ -1279,14 +1314,23 @@ def _resolve_import(
         # Relative import
         return _resolve_relative_import(import_name, source_file, project_root)
 
-    # Absolute import: try to resolve within the project
-    return _resolve_absolute_import(import_name, project_root)
+    # Absolute targets are independent of the source file within this session.
+    if absolute_resolutions is not None:
+        cached = absolute_resolutions.get(import_name)
+        if cached is not None:
+            return cached
+    resolved = _resolve_absolute_import(import_name, project_root)
+    if absolute_resolutions is not None:
+        absolute_resolutions[import_name] = resolved
+    return resolved
 
 
 def _resolve_import_targets(
     import_: _LocatedImport,
     source_file: str,
     project_root: str,
+    *,
+    absolute_resolutions: dict[str, tuple[str, bool]] | None = None,
 ) -> list[tuple[str, bool]]:
     """Resolve an import, including namespace-package submodule aliases."""
     resolution_kind = import_.resolution_kind or import_.import_kind
@@ -1295,6 +1339,7 @@ def _resolve_import_targets(
         source_file,
         project_root,
         resolution_kind,
+        absolute_resolutions,
     )
     if is_external and import_.fallback_module_name is not None:
         fallback, fallback_is_external = _resolve_import(
@@ -1302,6 +1347,7 @@ def _resolve_import_targets(
             source_file,
             project_root,
             resolution_kind,
+            absolute_resolutions,
         )
         if fallback and not fallback_is_external:
             resolved, is_external = fallback, False
@@ -1317,6 +1363,7 @@ def _resolve_import_targets(
             source_file,
             project_root,
             resolution_kind,
+            absolute_resolutions,
         )
         alias_targets.append((alias_resolved, alias_is_external))
         found_internal_alias = found_internal_alias or not alias_is_external
@@ -1397,19 +1444,25 @@ def _resolve_absolute_import(
             candidate_file = candidate_base + ".py"
             if os.path.isfile(candidate_file):
                 resolved = _normalize(os.path.abspath(candidate_file))
-                # Only count as internal if it's inside the project root
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
+                return resolved, not _is_inside(resolved, project_root)
 
             # Try as a package
             candidate_init = os.path.join(candidate_base, "__init__.py")
             if os.path.isfile(candidate_init):
                 resolved = _normalize(os.path.abspath(candidate_init))
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
+                return resolved, not _is_inside(resolved, project_root)
 
     # Not found in project → external
     return import_name, True
+
+
+def _is_inside(path: str, root: str) -> bool:
+    """Return whether a normalized absolute path is inside the folder `root`.
+
+    Compares whole folder names: `/repo/app2/x.py` is not inside `/repo/app`.
+    """
+    prefix = _normalize(os.path.abspath(root)).rstrip("/") + "/"
+    return path.startswith(prefix)
 
 
 def _resolve_extended_import_targets(
@@ -1510,9 +1563,7 @@ def _resolve_extended_absolute_import(
         for i in range(len(parts), 0, -1):
             resolved = _module_file(session, root, parts[:i])
             if resolved is not None:
-                # Only count as internal if it's inside the project root
-                is_internal = resolved.startswith(_normalize(os.path.abspath(project_root)))
-                return resolved, not is_internal
+                return resolved, not _is_inside(resolved, project_root)
 
     # Not found in project → external
     return import_name, True

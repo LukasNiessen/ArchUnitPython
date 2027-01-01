@@ -1,5 +1,7 @@
 """Tests for graph extraction."""
 
+import ast
+import glob
 import importlib
 import os
 import shutil
@@ -12,6 +14,7 @@ import pytest
 from archunitpython.common.extraction.extract_graph import (
     _extract_imports,
     _find_python_files,
+    _import_analysis_nodes,
     _normalize,
     _resolve_exclude_patterns,
     clear_graph_cache,
@@ -25,6 +28,173 @@ from archunitpython.common.regex_factory import RegexFactory
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures")
 SAMPLE_PROJECT = os.path.join(FIXTURES_DIR, "sample_project")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import a, b\nfrom .c import d\n",
+        '@decorate(__import__("decorator"))\n'
+        'def f(x: __import__("annotation") = __import__("default")):\n'
+        '    return [__import__("item") for x in values if __import__("guard")]\n',
+        'class C(__import__("base"), metaclass=__import__("meta")):\n'
+        '    value = lambda: __import__("lambda")\n',
+        "value = f\"{__import__('embedded')}\"\n",
+        "try:\n    import optional\nexcept ImportError:\n    import fallback\n"
+        "if TYPE_CHECKING:\n    from typing import Any\n",
+        'match value:\n    case {"x": x} if __import__("guard"):\n        import matched\n',
+        'with __import__("context"):\n    import body\n',
+    ],
+)
+def test_import_analysis_nodes_preserve_standard_walk_order(source):
+    tree = ast.parse(source)
+    expected = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call, ast.If, ast.Try))
+    ]
+    assert _import_analysis_nodes(tree) == expected
+
+
+_PRUNING_CASES = [
+    "import a, b\nfrom .c import d\n",
+    "try:\n    import optional\nexcept ImportError:\n    import fallback\n",
+    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from app import models\n",
+    "import typing\nif typing.TYPE_CHECKING:\n    import app.models\n",
+    'import importlib\nplugins = importlib.import_module("app.plugins")\n',
+    'legacy = __import__("app.legacy")\n',
+    'match value:\n    case {"x": x} if __import__("guard"):\n        import matched\n',
+    'async def f():\n    async with __import__("context"):\n        import inner\n',
+    'def f(x=__import__("default")) -> None:\n    import local\n',
+    "class C:\n    import inside_class\n",
+]
+if sys.version_info >= (3, 11):
+    _PRUNING_CASES.append("try:\n    import optional\nexcept* ImportError:\n    import fallback\n")
+
+
+def test_pruned_walk_finds_the_same_imports_as_a_full_walk(tmp_path, monkeypatch):
+    """`_import_analysis_nodes` must keep every node type the import finders read."""
+    extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+    package = os.path.dirname(os.path.dirname(os.path.dirname(extraction.__file__)))
+    paths = sorted(glob.glob(os.path.join(package, "**", "*.py"), recursive=True))
+    paths += sorted(glob.glob(os.path.join(FIXTURES_DIR, "**", "*.py"), recursive=True))
+    for index, source in enumerate(_PRUNING_CASES):
+        case = tmp_path / f"case_{index}.py"
+        case.write_text(source, encoding="utf-8")
+        paths.append(str(case))
+
+    pruned = [extraction._extract_located_imports(path) for path in paths]
+    monkeypatch.setattr(extraction, "_import_analysis_nodes", lambda tree: list(ast.walk(tree)))
+    full = [extraction._extract_located_imports(path) for path in paths]
+
+    assert sum(map(len, full)) > 100
+    assert pruned == full
+
+
+def test_import_analysis_nodes_traverse_unknown_node_types():
+    class FutureNode(ast.AST):
+        _fields = ("body",)
+
+    tree = FutureNode()
+    tree.body = ast.parse('import a\n__import__("b")\n').body
+    assert [type(node) for node in _import_analysis_nodes(tree)] == [ast.Import, ast.Call]
+
+
+@pytest.mark.parametrize("extended_dependencies", [False, True])
+@pytest.mark.parametrize("sibling_kind", ["module", "package"])
+def test_sibling_with_shared_path_prefix_remains_external(
+    tmp_path, sibling_kind, extended_dependencies
+):
+    project = tmp_path / "app"
+    project.mkdir()
+    source = project / "service.py"
+    source.write_text("import app2\n", encoding="utf-8")
+    if sibling_kind == "module":
+        sibling_target = tmp_path / "app2.py"
+    else:
+        sibling = tmp_path / "app2"
+        sibling.mkdir()
+        sibling_target = sibling / "__init__.py"
+    sibling_target.write_text("", encoding="utf-8")
+
+    graph = extract_graph(
+        str(project),
+        options=CheckOptions(clear_cache=True, extended_dependencies=extended_dependencies),
+    )
+
+    assert any(
+        edge.source == _normalize(str(source))
+        and edge.target == _normalize(str(sibling_target))
+        and edge.external
+        for edge in graph
+    )
+
+
+def test_repeated_absolute_import_reuses_resolution_until_cache_clear(tmp_path, monkeypatch):
+    extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+    target = tmp_path / "dependency.py"
+    target.write_text("", encoding="utf-8")
+    for source_name in ("a.py", "b.py"):
+        (tmp_path / source_name).write_text("import dependency\n", encoding="utf-8")
+
+    original_isfile = os.path.isfile
+    target_probes = 0
+
+    def counted_isfile(path):
+        nonlocal target_probes
+        if _normalize(str(path)) == _normalize(str(target)):
+            target_probes += 1
+        return original_isfile(path)
+
+    monkeypatch.setattr(extraction.os.path, "isfile", counted_isfile)
+    graph = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    dependency_edges = [
+        edge
+        for edge in graph
+        if edge.target == _normalize(str(target)) and edge.source != edge.target
+    ]
+    assert len(dependency_edges) == 2
+    assert all(not edge.external for edge in dependency_edges)
+    assert target_probes == 1
+
+    extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert target_probes == 2
+
+
+def test_absolute_resolution_cache_refreshes_when_target_appears(tmp_path):
+    source = tmp_path / "service.py"
+    source.write_text("import dependency\n", encoding="utf-8")
+
+    before = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert any(edge.target == "dependency" and edge.external for edge in before)
+
+    target = tmp_path / "dependency.py"
+    target.write_text("", encoding="utf-8")
+    after = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    assert any(
+        edge.target == _normalize(str(target)) and not edge.external for edge in after
+    )
+
+
+def test_relative_resolution_is_source_specific_with_session_cache(tmp_path):
+    expected_targets = set()
+    for package_name in ("first", "second"):
+        package = tmp_path / package_name
+        package.mkdir()
+        (package / "service.py").write_text("from . import dependency\n", encoding="utf-8")
+        target = package / "dependency.py"
+        target.write_text("", encoding="utf-8")
+        expected_targets.add(_normalize(str(target)))
+
+    graph = extract_graph(str(tmp_path), options=CheckOptions(clear_cache=True))
+    actual_targets = {
+        edge.target
+        for edge in graph
+        if edge.source.endswith("/service.py")
+        and edge.source != edge.target
+        and not edge.external
+    }
+    assert actual_targets == expected_targets
 
 
 class TestFindPythonFiles:
