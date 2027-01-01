@@ -462,15 +462,30 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
         self._subject_filters = subject_filters
         self._module_filters = module_filters
         self._is_negated = is_negated
+        self._standard_library = False
 
     def matching(self, module_name: Pattern) -> "DependOnExternalModuleCondition":
         """Add another external module pattern using OR semantics."""
         self._module_filters.append(RegexFactory.module_matcher(module_name))
         return self
 
+    def or_standard_library(self) -> "DependOnExternalModuleCondition":
+        """Also match every module of Python's standard library.
+
+        In an allow-list, files may then use the standard library as well as the
+        listed modules: ``should().depend_on_external_modules().matching("pydantic")
+        .or_standard_library()``. In a ``should_not()`` rule, the standard library is
+        forbidden as well. The standard library is the running Python's, plus the
+        modules that the other supported versions add or have removed.
+        """
+        self._standard_library = True
+        return self
+
     def _describe(self) -> RuleDescription:
         verb = "should not depend on" if self._is_negated else "should only depend on"
         modules = " or ".join(written_pattern(filter_) for filter_ in self._module_filters)
+        if self._standard_library:
+            modules += " or the standard library"
         subjects = describe_selection("files", self._subject_filters)
         return RuleDescription(
             f"{subjects} {verb} external modules matching {modules}",
@@ -501,6 +516,7 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
                 self._subject_filters,
                 self._module_filters,
                 self._is_negated,
+                standard_library=self._standard_library,
             ),
         ]
 

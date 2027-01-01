@@ -22,7 +22,7 @@ from archunitpython.files.assertion.depend_on_external_modules import (
 )
 from archunitpython.files.assertion.depend_on_files import ViolatingFileDependency
 from archunitpython.files.fluentapi.files import project_files
-from archunitpython.testing.assertion import format_violations
+from archunitpython.testing.assertion import assert_passes, format_violations
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "fixtures", "sample_project"
@@ -314,6 +314,67 @@ class TestDependOnExternalModules:
             "json",
             "os",
         }
+
+    def test_or_standard_library_allows_the_standard_library_too(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "app/__init__.py": "",
+                "app/models.py": "from __future__ import annotations\n"
+                "import dataclasses\nimport os.path\nfrom typing import Any\n"
+                "import importlib\nimport tomllib\nimport distutils\nimport attrs\n"
+                "import pydantic\n",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path))
+            .should()
+            .depend_on_external_modules()
+            .matching("pydantic")
+            .or_standard_library()
+        )
+        violations = rule.check()
+        assert [
+            v.dependency.target_label
+            for v in violations
+            if isinstance(v, ViolatingExternalModuleDependency)
+        ] == ["attrs"]
+        with pytest.raises(AssertionError) as failure:
+            assert_passes(rule, color=False)
+        assert (
+            "Rule: files should only depend on external modules matching 'pydantic' or the "
+            "standard library\n"
+        ) in str(failure.value)
+
+    def test_a_denylist_with_or_standard_library_forbids_the_standard_library(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "app/__init__.py": "",
+                "app/shell.py": "import subprocess\nimport requests\nimport attrs\n",
+            },
+        )
+        rule = (
+            project_files(str(tmp_path))
+            .should_not()
+            .depend_on_external_modules()
+            .matching("requests")
+            .or_standard_library()
+        )
+        assert sorted(v.dependency.target_label for v in rule.check()) == [
+            "requests",
+            "subprocess",
+        ]
+
+    def test_a_denylist_can_forbid_one_standard_library_module(self, tmp_path):
+        _write(tmp_path, {"app/__init__.py": "", "app/shell.py": "import subprocess\n"})
+        rule = (
+            project_files(str(tmp_path))
+            .should_not()
+            .depend_on_external_modules()
+            .matching("subprocess")
+        )
+        assert [v.dependency.target_label for v in rule.check()] == ["subprocess"]
 
     def test_a_module_pattern_matches_submodules_but_not_other_names(self, tmp_path):
         _write(

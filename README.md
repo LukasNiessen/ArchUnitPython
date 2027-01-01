@@ -468,6 +468,26 @@ and `from requests.adapters import HTTPAdapter`, but not `import grequests`.
 `*` stays within one dotted segment (`"requests*"` also matches
 `requests_toolbelt`), and a compiled regex is searched in the module name.
 
+With `should()`, the rule is an allow-list: files may use only the listed
+modules. Add `.or_standard_library()` to allow Python's standard library as well:
+
+```python
+def test_domain_uses_only_pydantic_and_the_standard_library():
+    rule = (
+        project_files("src/")
+        .in_folder("**/domain/**")
+        .should()
+        .depend_on_external_modules()
+        .matching("pydantic")
+        .or_standard_library()
+    )
+    assert_passes(rule)
+```
+
+The standard library is the running Python's plus the modules that the other
+supported versions add or have removed, so the result does not depend on the
+Python version that runs the tests.
+
 ### TYPE_CHECKING-aware Analysis
 
 ```python
