@@ -122,7 +122,7 @@ Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing sha
 - **The rule and its reason.** A failure states the rule with your patterns as written, and the reason you gave with `.because(...)`. For an agent, that is often the only explanation of the rule it ever sees.
 - **The line to change.** Each offending import is printed as `path:line:column` with the import as written, so the agent edits the right line instead of guessing.
 - **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never the fix. A task that really calls for a rule change can still make one.
-- **No silent passes.** A naming or cycle rule with nothing to check fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A typo cannot turn such a rule into a permanent green.
+- **No silent passes.** A rule whose pattern matches nothing fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A file that does not parse fails the rule instead of being skipped. A typo cannot turn a rule into a permanent green.
 - **Fewer blind spots.** With `CheckOptions(extended_dependencies=True)`, more dynamic imports and attribute chains count as dependencies, so a forbidden import is harder to slip past a rule.
 - **Plain text for machines.** Colors appear only in a terminal, and `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
 
@@ -1099,19 +1099,19 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **ArchUnit-style fluent API** | ✅ Yes | ❌ No | ❌ No | ⚠️ Partial |
 | **Testing framework integration** | ✅ pytest, unittest, any runner | ⚠️ CI/pre-commit CLI | ⚠️ CI/pre-commit CLI | ⚠️ pytest-focused |
 | **Zero runtime dependencies** | ✅ Standard library only | ⚠️ No app runtime impact, Rust-backed tool | ❌ Tool dependencies | ❌ Tool dependencies |
-| **Circular dependency detection** | ✅ First-class | ✅ First-class | ⚠️ Contract/graph based | ⚠️ Import-rule based |
+| **Circular dependency detection** | ✅ First-class | ⚠️ Between declared modules, without the imports | ⚠️ Contract/graph based | ❌ No |
 | **File/folder dependency rules** | ✅ Glob + regex | ✅ Module config | ✅ Import contracts | ✅ Module rules |
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
 | **External dependency rules** | ✅ `depend_on_external_modules()` | ✅ Supported, plus declared-vs-used checks | ✅ Supported | ✅ Supported |
-| **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
+| **TYPE_CHECKING-aware analysis** | ✅ Configurable | ✅ `ignore_type_checking_imports`, on by default | ✅ `exclude_type_checking_imports` | ❌ No |
 | **Dynamic import detection** | ✅ `importlib` + `__import__` string calls (more with `extended_dependencies`) | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |
 | **Inline ignore directives** | ✅ `# archunit: ignore` | ✅ Supported | ⚠️ Config-based ignores | ⚠️ Rule/exclusion based |
-| **Naming convention checks** | ✅ Files and paths | ❌ No | ❌ No | ⚠️ Module-name oriented |
+| **Naming convention checks** | ✅ Files and paths | ❌ No | ❌ No | ❌ No |
 | **Code metrics** | ✅ Counts, LCOM, distance metrics | ❌ No | ❌ No | ❌ No |
 | **Custom rules and metrics** | ✅ Full support | ❌ No | ⚠️ Custom contracts | ⚠️ Limited custom rule composition |
-| **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ❌ No |
+| **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ✅ `DiagramRule` |
 | **Empty test protection** | ✅ Any empty selection fails by default | ⚠️ Warns on unknown modules | ✅ Errors on unknown modules and missing layers | ✅ Errors on unknown modules |
-| **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests) | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
+| **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests); `allow_unparsable_files` skips them | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
 | **Graph/reporting** | ✅ DOT, Mermaid, D2, CSV, JSON, HTML graph reports + metrics HTML | ✅ DOT, JSON, web graph | ✅ Browser UI | ⚠️ Optional graph visualization |
 | **Best fit** | Architecture tests, CI fitness functions, metrics, diagrams | Modular monolith dependency governance | Config-driven import contracts | pytest import-boundary checks |
 
