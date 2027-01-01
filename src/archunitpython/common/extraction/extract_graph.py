@@ -8,6 +8,7 @@ import os
 import re
 import tokenize
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -187,20 +188,76 @@ def project_roots(project_path: ProjectPath = None) -> tuple[str, ...]:
             project, or ``None`` for the working directory.
 
     Raises:
-        UserError: If a list of project paths is empty.
+        UserError: If a list of project paths is empty, or the project path is
+            neither a path nor a list of paths.
     """
     if project_path is None:
         paths: list[str | os.PathLike[str]] = [os.getcwd()]
     elif isinstance(project_path, (str, os.PathLike)):
         paths = [project_path]
-    else:
+    elif isinstance(project_path, Sequence):
         paths = list(project_path)
         if not paths:
             raise UserError(
                 "The list of project paths is empty. Pass the directory that contains "
                 "your top-level packages, or a list of such source roots."
             )
+    else:
+        # A generator would be used up by the first rule that reads it, and a set
+        # has no order, which decides how imports resolve.
+        raise UserError(
+            f"The project path must be a path or a list of paths, not "
+            f"{type(project_path).__name__}. Pass the source roots as a list, in the "
+            "order in which imports resolve against them."
+        )
     return tuple(dict.fromkeys(os.path.abspath(os.fspath(path)) for path in paths))
+
+
+def require_single_root(project_path: object, function: str) -> None:
+    """Raise a UserError unless ``project_path`` is one path or None.
+
+    For entry points that analyse one project root (``metrics()``,
+    ``project_graph()``).
+    """
+    if project_path is None or isinstance(project_path, (str, os.PathLike)):
+        return
+    raise UserError(
+        f"{function} takes one project root, not {type(project_path).__name__}. Pass a "
+        "single directory; for several source roots, write one rule per root."
+    )
+
+
+def _check_unique_top_level_packages(extraction: _Extraction) -> None:
+    """Raise a UserError if a regular package is top-level in more than one root.
+
+    The roots share one import namespace, as the entries of ``sys.path`` do:
+    ``import app`` means the first root's ``app``, so the imports of a second
+    ``app`` package by its own code would point into the first one. Folders that a
+    root excludes do not count, and namespace packages (no ``__init__.py``) may
+    span roots.
+    """
+    if len(extraction.roots) < 2:
+        return
+    first_root_of: dict[str, str] = {}
+    for root, excludes in zip(extraction.roots, extraction.excludes):
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue  # _find_python_files reports a root that is not a directory.
+        for name in names:
+            package = os.path.join(root, name)
+            if not os.path.isfile(os.path.join(package, "__init__.py")):
+                continue
+            if _should_exclude_path(package, root, list(excludes), is_dir=True):
+                continue
+            first_root = first_root_of.setdefault(name, root)
+            if first_root != root:
+                raise UserError(
+                    f"The package {name!r} is top-level in two project roots, "
+                    f"{first_root!r} and {root!r}. The roots share one import namespace, "
+                    f"as the entries of sys.path do, so `import {name}` cannot tell the "
+                    "two packages apart. Check each of these roots in rules of its own."
+                )
 
 
 def _extraction(
@@ -329,6 +386,7 @@ def analysed_files(project_path: ProjectPath, *, options: CheckOptions | None = 
 def _get_extraction_session(extraction: _Extraction) -> _ExtractionSession:
     session = _extraction_sessions.get(extraction.cache_key)
     if session is None:
+        _check_unique_top_level_packages(extraction)
         py_files: dict[str, None] = {}
         for root, excludes in zip(extraction.roots, extraction.excludes):
             # A file under two roots (one root inside another) is analysed once.

@@ -13,7 +13,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Literal
 
-from archunitpython.common.extraction.extract_graph import extract_graph
+from archunitpython.common.extraction.extract_graph import extract_graph, require_single_root
 from archunitpython.common.extraction.graph import Graph
 from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.types import Pattern
@@ -104,7 +104,12 @@ class _DisplayEdge:
 
 
 def project_graph(project_path: str | None = None) -> ProjectGraphBuilder:
-    """Create a builder for dependency graph reports."""
+    """Create a builder for dependency graph reports.
+
+    Raises:
+        UserError: If ``project_path`` is not one path; graph reports take one root.
+    """
+    require_single_root(project_path, "project_graph()")
     return ProjectGraphBuilder(project_path)
 
 

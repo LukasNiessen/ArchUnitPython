@@ -244,8 +244,11 @@ def test_orders_do_not_use_billing():
 `project_files(...)`, `project_layers(...)` and `project_slices(...)` take a list,
 and so does `"project_path"` in a [config file](#loading-common-rules-from-config).
 An absolute import resolves against the roots in order, as with `sys.path`, and a
-module that is in none of them is external. Each root reads its own
-`.archignore`. `metrics(...)` and `project_graph(...)` take a single root.
+module that is in none of them is external. The roots share one import namespace,
+as the entries of `sys.path` do, so a top-level package can be in only one of
+them: two services that each have an `app` package raise a `UserError`, and each
+needs rules of its own. Each root reads its own `.archignore`. `metrics(...)` and
+`project_graph(...)` take a single root.
 
 ## 🎬 Demo
 

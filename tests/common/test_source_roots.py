@@ -1,10 +1,18 @@
 """Tests for several source roots analysed as one project (monorepos, src layouts)."""
 
+import re
 from pathlib import Path
 
 import pytest
 
-from archunitpython import CheckOptions, project_files, project_layers, project_slices
+from archunitpython import (
+    CheckOptions,
+    metrics,
+    project_files,
+    project_graph,
+    project_layers,
+    project_slices,
+)
 from archunitpython.common.error.errors import UserError
 from archunitpython.common.extraction.extract_graph import (
     analysed_files,
@@ -184,6 +192,70 @@ class TestGraphOverSeveralRoots:
     def test_an_empty_list_of_roots_raises_a_user_error(self):
         with pytest.raises(UserError, match="list of project paths is empty"):
             project_files([]).should().have_no_cycles().check()
+
+    def test_roots_that_are_not_a_list_raise_a_user_error(self, tmp_path):
+        _write(tmp_path, MONOREPO)
+        roots = (root for root in _roots(tmp_path, ROOTS))
+
+        # A generator would be used up by the first read, a set has no order.
+        with pytest.raises(UserError, match="must be a path or a list of paths, not generator"):
+            project_files(roots).should().have_no_cycles().check()
+        with pytest.raises(UserError, match="not set"):
+            extract_graph(set(_roots(tmp_path, ROOTS)))
+
+    @pytest.mark.parametrize(
+        ("entry_point", "name"),
+        [(metrics, "metrics()"), (project_graph, "project_graph()")],
+        ids=["metrics", "project_graph"],
+    )
+    def test_single_root_entry_points_reject_a_list(self, tmp_path, entry_point, name):
+        with pytest.raises(UserError, match=rf"{re.escape(name)} takes one project root"):
+            entry_point(_roots(tmp_path, ROOTS))
+
+    def test_a_package_that_is_top_level_in_two_roots_raises_a_user_error(self, tmp_path):
+        # The FastAPI layout: every service has its own `app` package.
+        _write(
+            tmp_path,
+            {
+                "orders/app/__init__.py": "",
+                "orders/app/infra/__init__.py": "",
+                "orders/app/infra/db.py": "",
+                "billing/app/__init__.py": "",
+                "billing/app/domain.py": "from app.infra.db import Session\n",
+                "billing/app/infra/__init__.py": "",
+                "billing/app/infra/db.py": "",
+            },
+        )
+        roots = _roots(tmp_path, ["orders", "billing"])
+
+        # Python resolves `app` to the first root only: billing's import would point
+        # into orders, a false red for one rule and a false green for another.
+        with pytest.raises(UserError) as raised:
+            project_files(roots).should().have_no_cycles().check()
+        message = str(raised.value)
+        assert "The package 'app' is top-level in two project roots" in message
+        assert "share one import namespace" in message
+        assert "Check each of these roots in rules of its own." in message
+
+        # One root at a time works.
+        for root in roots:
+            project_files(root).should().have_no_cycles().check()
+
+    def test_a_package_excluded_in_one_root_may_repeat(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "a/shop/__init__.py": "",
+                "a/tests/__init__.py": "",
+                "b/tests/__init__.py": "",
+                "b/.archignore": "tests/\n",
+                "b/tool.py": "import shop\n",
+            },
+        )
+
+        assert _dependencies(tmp_path, _roots(tmp_path, ["a", "b"])) == {
+            ("b/tool.py", "a/shop/__init__.py", False)
+        }
 
 
 class TestRootContainment:
