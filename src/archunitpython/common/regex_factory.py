@@ -32,14 +32,15 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 
 @functools.lru_cache(maxsize=512)
-def relative_path_glob_to_regex(pattern: str) -> re.Pattern[str]:
+def relative_path_glob_to_regex(pattern: str, *, ignore_case: bool = False) -> re.Pattern[str]:
     """Compile a glob that matches a whole path relative to a folder, as in ``.archignore``.
 
     The syntax is that of rule globs: ``**`` as a whole segment matches zero or
     more folders, ``*`` and ``?`` stay within one. Use ``match()``, which anchors
     the glob at the start of the path.
     """
-    return re.compile(f"{_segments_to_regex(pattern, '/')}\\Z", re.DOTALL)
+    flags = re.DOTALL | (re.IGNORECASE if ignore_case else 0)
+    return re.compile(f"{_segments_to_regex(pattern, '/')}\\Z", flags)
 
 
 def _module_glob_to_regex(pattern: str) -> re.Pattern[str]:

@@ -560,6 +560,11 @@ def _find_python_files(root: str, exclude: list[str]) -> list[str]:
     return py_files
 
 
+# fnmatch, which matches the name patterns of .archignore, ignores case where the
+# file system does (Windows); the path patterns do the same.
+_IGNORE_CASE = os.path.normcase("A") == "a"
+
+
 def _should_exclude_path(
     path: str,
     root: str,
@@ -600,7 +605,7 @@ def _should_exclude_path(
             continue
 
         if "/" in pattern or anchored:
-            if relative_path_glob_to_regex(pattern).match(rel_path):
+            if relative_path_glob_to_regex(pattern, ignore_case=_IGNORE_CASE).match(rel_path):
                 return True
         elif fnmatch.fnmatch(name, pattern):
             return True

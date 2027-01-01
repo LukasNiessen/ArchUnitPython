@@ -577,6 +577,20 @@ class TestArchignore:
             "src/app/generated_not/c.py",
         }
 
+    @pytest.mark.parametrize("ignore_case", [False, True], ids=["posix", "windows"])
+    def test_archignore_paths_ignore_case_where_names_do(self, monkeypatch, ignore_case):
+        # Name patterns go through fnmatch, which ignores case on Windows; path
+        # patterns do the same there.
+        extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+        monkeypatch.setattr(extraction, "_IGNORE_CASE", ignore_case)
+        self._write(".archignore", "Migrations/*.py\n")
+        self._write("migrations/0001_initial.py")
+
+        excludes = _resolve_exclude_patterns(str(self._temp_dir), ["__pycache__"])
+        files = _find_python_files(str(self._temp_dir), excludes)
+
+        assert (files == []) is ignore_case
+
     def test_explicit_file_excludes_survive_default_directory_shortcut(self):
         self._write("keep.py")
         self._write("manual.py")
