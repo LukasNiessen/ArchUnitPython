@@ -259,6 +259,8 @@ assert len(violations) == 0
 Both `assert_passes()` and `.check()` accept configuration options:
 
 ```python
+import sys
+
 from archunitpython import CheckOptions
 
 options = CheckOptions(
@@ -266,7 +268,7 @@ options = CheckOptions(
     clear_cache=True,        # Clear the graph cache
     ignore_type_checking_imports=True,  # Ignore imports inside if TYPE_CHECKING
     extended_dependencies=True,  # Also find dependencies the default analysis misses
-    allow_unparsable_files=True,  # Skip files the running Python cannot parse
+    allow_unparsable_files=sys.version_info < (3, 14),  # Skip unparsable files before 3.14
 )
 
 violations = rule.check(options)
@@ -379,8 +381,9 @@ violation or a pattern to correct:
   them.
 - **Files that do not parse** fail the rules that check them. Run the tests with
   the Python version the project targets, fix the file, or exclude it in
-  `.archignore`. `CheckOptions(allow_unparsable_files=True)` skips them, as 1.x
-  did.
+  `.archignore`. For files that need a newer Python,
+  `CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))` skips them on
+  the older versions, as 1.x did on every version.
 - **Empty tests.** A pattern that matches nothing fails the rule as an empty
   test, also the target of a `should_not()` rule: "must not depend on `legacy`"
   fails when there is no `legacy` folder. Correct the pattern, remove the rule,
@@ -580,12 +583,15 @@ the file, line and column and the parser's message, instead of being skipped:
 ```
   1. Unparsable file: this rule cannot check it
      src/my_app/api/routes.py:12:23   SyntaxError: multiple exception types must be parenthesized
-     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore. If the file is meant for newer Python versions only, CheckOptions(allow_unparsable_files=True) skips files that do not parse.
+     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore. If the file is meant for newer Python versions only, skip files that do not parse on the older versions: CheckOptions(allow_unparsable_files=sys.version_info < (3, 14)).
 ```
 
 If the project has files for newer Python versions than some that run the tests,
-`CheckOptions(allow_unparsable_files=True)` skips the files the running Python
-cannot parse, as 1.x did. `.archignore` would exclude them on every version.
+skip the files that do not parse on those older versions, as 1.x did on every
+version: `CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))` for
+files that need Python 3.14. The option skips every file that does not parse,
+also one with a real syntax error, so keep it off on the newest version.
+`.archignore` would exclude the files on every version.
 
 For known migration shims, you can suppress one import edge locally:
 

@@ -6,6 +6,7 @@ The goldens use the default analysis; those that need the extended dependencies
 
 import platform
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from archunitpython import (
     project_layers,
     project_slices,
 )
+from archunitpython.common.extraction import source
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
 
 CLOSING_NOTE = (
@@ -433,9 +435,33 @@ def test_unparsable_file_golden_has_no_closing_note():
         "     app/ui/broken.py:3:12   SyntaxError: invalid syntax\n"
         f"     Python {platform.python_version()} cannot parse this file. Run the tests with the "
         "Python version the project targets, fix the file, or exclude it in .archignore. If the "
-        "file is meant for newer Python versions only, CheckOptions(allow_unparsable_files=True) "
-        "skips files that do not parse."
+        "file is meant for newer Python versions only, skip files that do not parse on the "
+        "older versions: CheckOptions(allow_unparsable_files=sys.version_info < "
+        f"({sys.version_info.major}, {sys.version_info.minor + 1}))."
     )
+
+
+def test_a_file_that_cannot_be_read_gets_its_own_advice(monkeypatch):
+    Path("app/ui/locked.py").write_text("import app.db.db\n", encoding="utf-8")
+    read_source = source.read_source
+
+    def unreadable(file_path: str) -> str:
+        if file_path.endswith("locked.py"):
+            raise PermissionError(13, "Permission denied")
+        return read_source(file_path)
+
+    monkeypatch.setattr(source, "read_source", unreadable)
+    rule = (
+        project_files(".").with_name("locked.py").should_not().depend_on_files().in_folder("**/db")
+    )
+
+    output = failure(rule)
+
+    assert (
+        "  1. Unparsable file: this rule cannot check it\n"
+        "     app/ui/locked.py   cannot read the file: Permission denied\n"
+        "     Make the file readable, or exclude it in .archignore."
+    ) in output
 
 
 def test_files_that_do_not_parse_get_the_advice_once():
