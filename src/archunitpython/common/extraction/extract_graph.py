@@ -387,10 +387,22 @@ def _get_extraction_session(extraction: _Extraction) -> _ExtractionSession:
     session = _extraction_sessions.get(extraction.cache_key)
     if session is None:
         _check_unique_top_level_packages(extraction)
+        found = [
+            _find_python_files(root, list(excludes))
+            for root, excludes in zip(extraction.roots, extraction.excludes)
+        ]
+        found_sets = [set(files) for files in found]
         py_files: dict[str, None] = {}
-        for root, excludes in zip(extraction.roots, extraction.excludes):
-            # A file under two roots (one root inside another) is analysed once.
-            py_files.update(dict.fromkeys(_find_python_files(root, list(excludes))))
+        for files in found:
+            for path in files:
+                # A file under two roots (one root inside another) is analysed once,
+                # and only if no root that contains it excludes it.
+                if all(
+                    path in other
+                    for root, other in zip(extraction.roots, found_sets)
+                    if path.startswith(root.rstrip(os.sep) + os.sep)
+                ):
+                    py_files[path] = None
         session = _ExtractionSession(
             roots=extraction.roots,
             py_files=list(py_files),

@@ -147,6 +147,29 @@ class TestGraphOverSeveralRoots:
         assert len(files) == len(set(files)) == 3
         assert _dependencies(tmp_path, roots) == {("src/shop/api.py", "src/shop/db.py", False)}
 
+    @pytest.mark.parametrize(
+        ("archignore", "entry"),
+        [("src/.archignore", "shop/generated/\n"), ("src/shop/.archignore", "generated/\n")],
+        ids=["outer root", "inner root"],
+    )
+    def test_nested_roots_keep_each_others_archignore(self, tmp_path, archignore, entry):
+        _write(
+            tmp_path,
+            {
+                archignore: entry,
+                "src/shop/__init__.py": "",
+                "src/shop/api.py": "",
+                "src/shop/generated/broken.py": "def broken(:\n",
+            },
+        )
+
+        files = analysed_files(_roots(tmp_path, ["src", "src/shop"]))
+
+        assert sorted(_relative(tmp_path, path) for path in files) == [
+            "src/shop/__init__.py",
+            "src/shop/api.py",
+        ]
+
     def test_project_roots_are_absolute_ordered_and_unique(self, tmp_path):
         a, b = tmp_path / "a", tmp_path / "b"
 
