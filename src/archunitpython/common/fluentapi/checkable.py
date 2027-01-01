@@ -22,6 +22,10 @@ class CheckOptions:
     imports, and attribute chains through imported packages (``app.db.query()`` after
     ``import app``). Off by default, since rules that pass without it can fail with
     it."""
+    allow_unparsable_files: bool = False
+    """Skip files that cannot be read or that the running Python cannot parse, as if
+    they had no dependencies, instead of reporting each one as a violation. For
+    projects with files for newer Python versions than some that run the tests."""
 
 
 T = TypeVar("T", bound="RuleRationaleMixin")

@@ -15,6 +15,7 @@ from archunitpython.common.assertion.violation import (
     UnparsableFileViolation,
 )
 from archunitpython.common.extraction.extract_graph import clear_graph_cache
+from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.files.assertion.custom_file_logic import CustomFileViolation
 from archunitpython.files.assertion.cycle_free import ViolatingCycle
 from archunitpython.files.assertion.depend_on_external_modules import (
@@ -224,6 +225,22 @@ class TestUnparsableFiles:
         )
 
         assert [type(v) for v in rule.check()] == [ViolatingFileDependency]
+
+    @pytest.mark.parametrize(
+        "rule_for",
+        [
+            lambda files: files.should().have_no_cycles(),
+            lambda files: files.should_not().depend_on_external_modules().matching("os"),
+            lambda files: files.should_not().depend_on_files().in_folder("**/db"),
+        ],
+        ids=["cycles", "external", "depend on files"],
+    )
+    def test_allow_unparsable_files_skips_it(self, tmp_path, rule_for):
+        rule = rule_for(project_files(self._project(tmp_path)).in_folder("**/ui"))
+
+        violations = rule.check(CheckOptions(allow_unparsable_files=True))
+
+        assert not any(isinstance(v, UnparsableFileViolation) for v in violations)
 
     @pytest.mark.parametrize(
         ("source", "since"),

@@ -6,6 +6,13 @@ from collections.abc import Callable, Iterable
 
 from archunitpython.common.assertion.violation import UnparsableFileViolation
 from archunitpython.common.extraction.graph import Edge, ParseError
+from archunitpython.common.fluentapi.checkable import CheckOptions
+
+
+def reports_unparsable_files(options: CheckOptions | None) -> bool:
+    """Return whether files that do not parse are reported, not skipped
+    (``CheckOptions(allow_unparsable_files=True)`` skips them)."""
+    return options is None or not options.allow_unparsable_files
 
 
 def unparsable_file(file_path: str, error: ParseError) -> UnparsableFileViolation:
@@ -21,9 +28,12 @@ def unparsable_file(file_path: str, error: ParseError) -> UnparsableFileViolatio
 def unparsable_files(
     graph: Iterable[Edge],
     is_checked: Callable[[str], bool],
+    options: CheckOptions | None,
 ) -> list[UnparsableFileViolation]:
     """Return a violation for each file of the graph that did not parse and that the
-    rule checks (``is_checked(path)``)."""
+    rule checks (``is_checked(path)``); none if the options skip such files."""
+    if not reports_unparsable_files(options):
+        return []
     return [
         unparsable_file(edge.source, edge.parse_error)
         for edge in graph

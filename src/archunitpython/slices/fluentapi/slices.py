@@ -213,7 +213,7 @@ class PositiveSliceCondition(RuleRationaleMixin):
         edges = project_edges(graph, mapper)
 
         return [
-            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex), options),
             *gather_positive_violations(edges, rules, contained_nodes, self._coherence_options),
         ]
 
@@ -265,7 +265,7 @@ class NegativeSliceCondition(RuleRationaleMixin):
 
         forbidden_rule = Rule(source=self._source, target=self._target)
         return [
-            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex)),
+            *unparsable_files(graph, _in_a_slice(self._pattern, self._regex), options),
             *gather_violations(edges, [forbidden_rule]),
         ]
 

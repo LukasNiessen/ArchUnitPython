@@ -128,7 +128,9 @@ class LayeredArchitecture(RuleRationaleMixin):
         ]
 
         return [
-            *unparsable_files(graph, lambda path: matches_any_pattern(path, layer_filters)),
+            *unparsable_files(
+                graph, lambda path: matches_any_pattern(path, layer_filters), options
+            ),
             *empty,
             *gather_layer_dependency_violations(
                 edges,

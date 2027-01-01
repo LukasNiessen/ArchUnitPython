@@ -266,6 +266,7 @@ options = CheckOptions(
     clear_cache=True,        # Clear the graph cache
     ignore_type_checking_imports=True,  # Ignore imports inside if TYPE_CHECKING
     extended_dependencies=True,  # Also find dependencies the default analysis misses
+    allow_unparsable_files=True,  # Skip files the running Python cannot parse
 )
 
 violations = rule.check(options)
@@ -545,8 +546,12 @@ the file, line and column and the parser's message, instead of being skipped:
 ```
   1. Unparsable file: this rule cannot check it
      src/my_app/api/routes.py:12:23   SyntaxError: multiple exception types must be parenthesized
-     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore.
+     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore. If the file is meant for newer Python versions only, CheckOptions(allow_unparsable_files=True) skips files that do not parse.
 ```
+
+If the project has files for newer Python versions than some that run the tests,
+`CheckOptions(allow_unparsable_files=True)` skips the files the running Python
+cannot parse, as 1.x did. `.archignore` would exclude them on every version.
 
 For known migration shims, you can suppress one import edge locally:
 

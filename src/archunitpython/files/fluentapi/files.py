@@ -351,7 +351,9 @@ class CycleFreeFileCondition(RuleRationaleMixin):
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
         unparsable: list[Violation] = list(
-            unparsable_files(graph, lambda path: matches_all_patterns(path, self._filters))
+            unparsable_files(
+                graph, lambda path: matches_all_patterns(path, self._filters), options
+            )
         )
         edges = project_edges(graph, per_internal_edge())
 
@@ -410,7 +412,7 @@ class DependOnFileCondition(RuleRationaleMixin):
             self._project_path, self._subject_filters, options=options
         )
         unparsable = unparsable_files(
-            graph, lambda path: matches_all_patterns(path, self._subject_filters)
+            graph, lambda path: matches_all_patterns(path, self._subject_filters), options
         )
         # A typo in either selection would make the rule check nothing.
         files = analysed_files(self._project_path, options=options)
@@ -509,7 +511,7 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
 
         return [
             *unparsable_files(
-                graph, lambda path: matches_all_patterns(path, self._subject_filters)
+                graph, lambda path: matches_all_patterns(path, self._subject_filters), options
             ),
             *gather_depend_on_external_module_violations(
                 edges,
