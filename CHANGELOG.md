@@ -1,3 +1,18 @@
+## [1.9.3](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.2...v1.9.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* distinguish sibling paths during import resolution ([f4623bf](https://github.com/LukasNiessen/ArchUnitPython/commit/f4623bf593dbb0536bc354b659872f13c8cab4e2)), closes [#62](https://github.com/LukasNiessen/ArchUnitPython/issues/62)
+* keep except* blocks when pruning the syntax tree ([b29eab4](https://github.com/LukasNiessen/ArchUnitPython/commit/b29eab47d4fbb4e560c5b07b4b0f8dd7a6c5fd83)), closes [#77](https://github.com/LukasNiessen/ArchUnitPython/issues/77)
+* keep sibling folders external with extended dependencies too ([34bae60](https://github.com/LukasNiessen/ArchUnitPython/commit/34bae6091a474ea4410974c7ecf6e24169d633cb))
+
+
+### Performance Improvements
+
+* prune inert AST nodes when finding imports ([2608a85](https://github.com/LukasNiessen/ArchUnitPython/commit/2608a85fa517ca2f2840b416b6f06e7bd497548a)), closes [#61](https://github.com/LukasNiessen/ArchUnitPython/issues/61) [#60](https://github.com/LukasNiessen/ArchUnitPython/issues/60)
+* reuse absolute import resolutions within extraction session ([cc1adf0](https://github.com/LukasNiessen/ArchUnitPython/commit/cc1adf0e72757ae99b262efb8c9dac3bd01dba14)), closes [#62](https://github.com/LukasNiessen/ArchUnitPython/issues/62)
+
 ## [1.9.2](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.1...v1.9.2) (2027-01-01)
 
 
