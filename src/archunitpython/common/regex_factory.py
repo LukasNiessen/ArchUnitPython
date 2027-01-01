@@ -116,7 +116,12 @@ def _segment_to_regex(segment: str, separator: str) -> str:
 
 
 def _character_class(pattern: str, i: int, j: int, separator: str) -> str:
-    """Translate the character class ``pattern[i:j]`` (between brackets), like fnmatch."""
+    """Translate the character class ``pattern[i:j]`` (between brackets), like fnmatch.
+
+    Adapted from ``fnmatch._translate`` in CPython (``Lib/fnmatch.py``, Python
+    Software Foundation License); the changes keep a negated class within one
+    segment.
+    """
     stuff = pattern[i:j]
     if "-" not in stuff:
         stuff = stuff.replace("\\", r"\\")

@@ -30,8 +30,8 @@ from archunitpython.slices.assertion.admissible_edges import (
     gather_violations,
 )
 from archunitpython.slices.projection.slicing_projections import (
-    _extract_slice,
     compile_slice_pattern,
+    extract_slice,
     slice_by_pattern,
     slice_by_regex,
 )
@@ -293,7 +293,7 @@ def _slice_of(pattern: str | None, regex: re.Pattern[str] | None) -> Callable[[s
         compiled = regex
     else:
         return lambda path: path
-    return lambda path: _extract_slice(normalize_path(path), compiled)
+    return lambda path: extract_slice(normalize_path(path), compiled)
 
 
 def _empty_slices(
