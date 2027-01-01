@@ -358,6 +358,35 @@ When the rule fails, the rationale is printed as `Because:` right under the rule
 before the violations. Layered architectures (`project_layers`) and configured
 rules (`rules_from_config`) accept `.because(...)` as well.
 
+## ⬆️ Upgrading From 1.x
+
+2.0 closes false greens: rules that passed on code that breaks them. A suite that
+is green on 1.x can fail after the upgrade. Each failure is either a real
+violation or a pattern to correct:
+
+- **Globs.** `**` matches any number of folders, and `*`, `?` and `[...]` stay
+  within one. `**/domain/**` now selects the files directly in `domain/`. A glob
+  matches from a folder boundary, so `with_name("service.py")` no longer selects
+  `user_service.py`, and `in_path("src/*")` selects only the files directly in
+  `src/`; write `src/**` for all of them. Path patterns in `.archignore` follow
+  the same syntax.
+- **`from package import module`** is a dependency on the module, not on
+  `package/__init__.py`. Dependency and cycle rules can find more real
+  violations, and false cycles through `__init__.py` re-exports disappear.
+- **External modules.** `matching("requests")` matches `requests` and its
+  submodules, never `grequests`. An allow-list still reports the standard
+  library modules it does not list; add `.or_standard_library()` to allow all of
+  them.
+- **Files that do not parse** fail the rules that check them. Run the tests with
+  the Python version the project targets, fix the file, or exclude it in
+  `.archignore`. `CheckOptions(allow_unparsable_files=True)` skips them, as 1.x
+  did.
+- **Empty tests.** A pattern that matches nothing fails the rule as an empty
+  test, also the target of a `should_not()` rule: "must not depend on `legacy`"
+  fails when there is no `legacy` folder. Correct the pattern, remove the rule,
+  or pass `CheckOptions(allow_empty_tests=True)`. A layer that a rule uses but
+  nothing defines, and a project path that does not exist, raise `UserError`.
+
 ## 🐹 Use Cases
 
 Here is an overview of common use cases.
