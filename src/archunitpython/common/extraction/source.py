@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import ast
 import io
+import threading
 import tokenize
 import warnings
 
 from archunitpython.common.extraction.graph import ParseError
+
+# warnings.catch_warnings() saves and restores the filters of the whole process, so
+# two threads that parse at the same time could leave the "ignore" filter installed.
+_PARSE_LOCK = threading.Lock()
 
 
 class UnparsableFileError(Exception):
@@ -54,7 +59,7 @@ def parse_source(file_path: str) -> tuple[str, ast.Module]:
         # `re.compile("\\d+")`. Under a warnings filter that turns warnings into
         # errors (pytest's `filterwarnings = ["error"]`), such a warning would be
         # raised as a SyntaxError and the file reported as unparsable.
-        with warnings.catch_warnings():
+        with _PARSE_LOCK, warnings.catch_warnings():
             warnings.simplefilter("ignore")
             tree = ast.parse(source, filename=file_path)
         return source, tree
