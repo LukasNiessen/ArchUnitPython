@@ -1,3 +1,25 @@
+# [2.1.0](https://github.com/LukasNiessen/ArchUnitPython/compare/v2.0.0...v2.1.0) (2027-01-01)
+
+
+### Bug Fixes
+
+* check the project roots before analysing them ([db5249c](https://github.com/LukasNiessen/ArchUnitPython/commit/db5249c60ec54f51eb5c410e1f14e8f3e41b7cad))
+* keep the .archignore of every root that contains a file ([e813b43](https://github.com/LukasNiessen/ArchUnitPython/commit/e813b43f2f5de42a5f042c01d320d47380fc51a0))
+* pick each transitive chain by distance and never end it at its start ([2a01fd7](https://github.com/LukasNiessen/ArchUnitPython/commit/2a01fd7c61a0129c582d1b05efeb3c1002fafdcd))
+* raise a UserError for an import that two source roots can satisfy ([7b092c9](https://github.com/LukasNiessen/ArchUnitPython/commit/7b092c981a4baa535f8416f936d73a3e15eb8d3a))
+* report one chain per checked file in transitive rules ([c683c7a](https://github.com/LukasNiessen/ArchUnitPython/commit/c683c7a3b67cb95af9da7cab812647f4641ed528))
+
+
+### Features
+
+* add rules on transitive file dependencies ([3260eb5](https://github.com/LukasNiessen/ArchUnitPython/commit/3260eb56e940320fe1d56b36580f6507d2ac9b13))
+* analyse several source roots as one project ([7545827](https://github.com/LukasNiessen/ArchUnitPython/commit/7545827e9c88959d6d426fb5bd294d332eb7fd25))
+
+
+### Performance Improvements
+
+* match the files of a transitive search once, not on every visit ([ce9c7c1](https://github.com/LukasNiessen/ArchUnitPython/commit/ce9c7c161737bbf0df6fb1aacd4ea279340e464b))
+
 # [2.0.0](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.3...v2.0.0) (2027-01-01)
 
 
