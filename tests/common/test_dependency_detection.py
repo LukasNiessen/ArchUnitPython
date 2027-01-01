@@ -6,6 +6,8 @@ the default analysis finds.
 """
 
 import os
+import sys
+import threading
 import warnings
 
 import pytest
@@ -17,6 +19,7 @@ from archunitpython.common.extraction.extract_graph import (
     extract_graph,
 )
 from archunitpython.common.extraction.graph import ImportKind, ImportLocation
+from archunitpython.common.extraction.source import parse_source
 from archunitpython.files.assertion.cycle_free import ViolatingCycle
 
 DB_MODULE = "import requests\n\n\ndef query():\n    return 1\n\n\nclass Repo:\n    pass\n"
@@ -170,6 +173,41 @@ class TestImportLocations:
         view = str(project / "app/ui/view.py").replace("\\", "/")
         assert all(edge.parse_error is None for edge in graph if edge.source == view)
         assert "app/db/db.py" in edges_from(project, "app/ui/view.py", options)
+
+    def test_parsing_in_several_threads_leaves_the_warning_filters_as_they_were(self, tmp_path):
+        # catch_warnings() saves and restores the filters of the whole process: two
+        # threads parsing at once must not leave its "ignore" filter behind.
+        paths = []
+        for index in range(5):
+            path = tmp_path / f"m{index}.py"
+            path.write_text("x = 1\n", encoding="utf-8")
+            paths.append(str(path))
+
+        def parse_all() -> None:
+            for _ in range(100):
+                for path in paths:
+                    parse_source(path)
+
+        interval = sys.getswitchinterval()
+        with warnings.catch_warnings():
+            warnings.simplefilter("default")
+            before = list(warnings.filters)
+            sys.setswitchinterval(1e-6)
+            try:
+                threads = [threading.Thread(target=parse_all) for _ in range(8)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            finally:
+                sys.setswitchinterval(interval)
+            assert warnings.filters == before
+
+    def test_file_with_an_unknown_coding_declaration_is_analysed_as_utf8(self, project):
+        # Python would not import the file, but its imports are still analysed.
+        write(project, "app/ui/view.py", "# -*- coding: no-such-codec -*-\nimport app.db.db\n")
+
+        assert "app/db/db.py" in edges_from(project, "app/ui/view.py")
 
     def test_backslash_continuation_is_joined(self, project):
         write(project, "app/ui/view.py", "from app.db.db import \\\n    query\n")

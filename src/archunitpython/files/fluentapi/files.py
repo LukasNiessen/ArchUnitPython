@@ -16,7 +16,11 @@ from archunitpython.common.assertion.empty_test import (
     FILE,
     empty_selection,
 )
-from archunitpython.common.assertion.unparsable import unparsable_files
+from archunitpython.common.assertion.unparsable import (
+    reports_unparsable_files,
+    selected_unparsable_files,
+    unparsable_files,
+)
 from archunitpython.common.assertion.violation import Violation
 from archunitpython.common.extraction.extract_graph import (
     analysed_files,
@@ -388,10 +392,11 @@ class CycleFreeFileCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
-        unparsable: list[Violation] = list(
-            unparsable_files(
-                graph, lambda path: matches_all_patterns(path, self._filters), options
-            )
+        selected_unparsable = selected_unparsable_files(
+            graph, lambda path: matches_all_patterns(path, self._filters)
+        )
+        unparsable: list[Violation] = (
+            list(selected_unparsable) if reports_unparsable_files(options) else []
         )
         edges = project_edges(graph, per_internal_edge())
 
@@ -406,8 +411,9 @@ class CycleFreeFileCondition(RuleRationaleMixin):
 
         # Nothing to check if no matching file depends on another one; say which
         # it is: no file matches, or the files that match do not depend on each other.
-        # The dependencies of a file that does not parse are unknown: no empty test then.
-        if not edges and not unparsable:
+        # The dependencies of a file that does not parse are unknown, also when the
+        # options skip it: no empty test then.
+        if not edges and not selected_unparsable:
             noun = DEPENDENCY_BETWEEN_FILES if _selected_files(graph, self._filters) else FILE
             empty = empty_selection(True, self._filters, options, noun=noun)
             if empty is not None:

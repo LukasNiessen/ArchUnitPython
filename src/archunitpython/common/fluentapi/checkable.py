@@ -24,8 +24,10 @@ class CheckOptions:
     it."""
     allow_unparsable_files: bool = False
     """Skip files that cannot be read or that the running Python cannot parse, as if
-    they had no dependencies, instead of reporting each one as a violation. For
-    projects with files for newer Python versions than some that run the tests."""
+    they had no dependencies, instead of reporting each one as a violation. It skips
+    every such file, also one with a real syntax error, so for files that need a
+    newer Python, turn it on for the older versions only:
+    ``CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))``."""
 
 
 T = TypeVar("T", bound="RuleRationaleMixin")

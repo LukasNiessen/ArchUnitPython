@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import functools
 import re
 
@@ -31,14 +32,15 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 
 @functools.lru_cache(maxsize=512)
-def relative_path_glob_to_regex(pattern: str) -> re.Pattern[str]:
+def relative_path_glob_to_regex(pattern: str, *, ignore_case: bool = False) -> re.Pattern[str]:
     """Compile a glob that matches a whole path relative to a folder, as in ``.archignore``.
 
     The syntax is that of rule globs: ``**`` as a whole segment matches zero or
     more folders, ``*`` and ``?`` stay within one. Use ``match()``, which anchors
     the glob at the start of the path.
     """
-    return re.compile(f"{_segments_to_regex(pattern, '/')}\\Z", re.DOTALL)
+    flags = re.DOTALL | (re.IGNORECASE if ignore_case else 0)
+    return re.compile(f"{_segments_to_regex(pattern, '/')}\\Z", flags)
 
 
 def _module_glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -115,51 +117,22 @@ def _segment_to_regex(segment: str, separator: str) -> str:
     return "".join(pieces)
 
 
-def _character_class(pattern: str, i: int, j: int, separator: str) -> str:
-    """Translate the character class ``pattern[i:j]`` (between brackets), like fnmatch.
+# fnmatch.translate() wraps its regex as "(?s:REGEX)\Z", with "\z" from Python 3.14 on.
+_TRANSLATED = re.compile(r"\(\?s:(?P<regex>.*)\)\\[Zz]", re.DOTALL)
 
-    Adapted from ``fnmatch._translate`` in CPython (``Lib/fnmatch.py``, Python
-    Software Foundation License); the changes keep a negated class within one
-    segment.
-    """
-    stuff = pattern[i:j]
-    if "-" not in stuff:
-        stuff = stuff.replace("\\", r"\\")
-    else:
-        chunks = []
-        k = i + 2 if pattern[i] == "!" else i + 1
-        while True:
-            k = pattern.find("-", k, j)
-            if k < 0:
-                break
-            chunks.append(pattern[i:k])
-            i = k + 1
-            k = k + 3
-        chunk = pattern[i:j]
-        if chunk:
-            chunks.append(chunk)
-        else:
-            chunks[-1] += "-"
-        # Remove empty ranges, which are invalid in a regex.
-        for k in range(len(chunks) - 1, 0, -1):
-            if chunks[k - 1][-1] > chunks[k][0]:
-                chunks[k - 1] = chunks[k - 1][:-1] + chunks[k][1:]
-                del chunks[k]
-        # Escape backslashes and hyphens for set difference (--); hyphens that
-        # create ranges are not escaped.
-        stuff = "-".join(s.replace("\\", r"\\").replace("-", r"\-") for s in chunks)
-    # Escape set operations (&&, ~~ and ||).
-    stuff = re.sub(r"([&~|])", r"\\\1", stuff)
-    if not stuff:
-        return "(?!)"  # An empty class never matches.
-    if stuff == "!":
-        return f"[^{separator}]"  # A negated empty class matches any one character.
-    if stuff[0] == "!":
-        # A negated class stays within the segment, too.
-        stuff = "^" + stuff[1:] + separator
-    elif stuff[0] in ("^", "["):
-        stuff = "\\" + stuff
-    return f"[{stuff}]"
+
+def _character_class(pattern: str, i: int, j: int, separator: str) -> str:
+    """Translate the character class ``pattern[i:j]`` (between brackets) with
+    :func:`fnmatch.translate`, so that it means what it means there. A negated class
+    does not match the separator either, like every other wildcard of a segment."""
+    translated = _TRANSLATED.fullmatch(fnmatch.translate(f"[{pattern[i:j]}]"))
+    if translated is None:
+        raise ValueError(f"unexpected result of fnmatch.translate() for {pattern!r}")
+    regex = translated.group("regex")
+    # A negated class, also one that fnmatch reduces to any character (`[!z-a]`).
+    if regex.startswith("[^") or regex == ".":
+        return f"(?!{re.escape(separator)}){regex}"
+    return regex
 
 
 def _escape_regex(s: str) -> str:

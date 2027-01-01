@@ -122,7 +122,7 @@ Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing sha
 - **The rule and its reason.** A failure states the rule with your patterns as written, and the reason you gave with `.because(...)`. For an agent, that is often the only explanation of the rule it ever sees.
 - **The line to change.** Each offending import is printed as `path:line:column` with the import as written, so the agent edits the right line instead of guessing.
 - **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never the fix. A task that really calls for a rule change can still make one.
-- **No silent passes.** A rule whose pattern matches nothing fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A file that does not parse fails the rule instead of being skipped. A typo cannot turn a rule into a permanent green.
+- **No silent passes.** A rule whose file, class, layer or slice pattern matches nothing fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A file that does not parse fails the rule instead of being skipped. So a typo in these patterns cannot turn a rule into a permanent green. External module patterns are the exception: a rule may ban a package before anyone imports it.
 - **Fewer blind spots.** With `CheckOptions(extended_dependencies=True)`, more dynamic imports and attribute chains count as dependencies, so a forbidden import is harder to slip past a rule.
 - **Plain text for machines.** Colors appear only in a terminal, and `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
 
@@ -285,6 +285,8 @@ assert len(violations) == 0
 Both `assert_passes()` and `.check()` accept configuration options:
 
 ```python
+import sys
+
 from archunitpython import CheckOptions
 
 options = CheckOptions(
@@ -292,7 +294,7 @@ options = CheckOptions(
     clear_cache=True,        # Clear the graph cache
     ignore_type_checking_imports=True,  # Ignore imports inside if TYPE_CHECKING
     extended_dependencies=True,  # Also find dependencies the default analysis misses
-    allow_unparsable_files=True,  # Skip files the running Python cannot parse
+    allow_unparsable_files=sys.version_info < (3, 14),  # Skip unparsable files before 3.14
 )
 
 violations = rule.check(options)
@@ -324,7 +326,9 @@ pattern without a slash matches a file or folder name at any depth, and a patter
 with one matches the path from the project root. Path patterns use the glob syntax
 of rules: `**/fixtures/**` excludes every `fixtures` folder, the top-level one
 included, and `*` stays within one folder, so `migrations/*.py` does not exclude
-`migrations/archive/old.py`.
+`migrations/archive/old.py`. Unlike in `.gitignore`, a trailing `/**` also
+matches the path in front of it (`build/**` excludes a file named `build`), and
+patterns cannot be negated with `!`.
 
 ### Loading Common Rules From Config
 
@@ -395,8 +399,8 @@ violation or a pattern to correct:
   within one. `**/domain/**` now selects the files directly in `domain/`. A glob
   matches from a folder boundary, so `with_name("service.py")` no longer selects
   `user_service.py`, and `in_path("src/*")` selects only the files directly in
-  `src/`; write `src/**` for all of them. Path patterns in `.archignore` follow
-  the same syntax.
+  `src/`; write `src/**` for all of them. Path patterns in `.archignore` and in
+  `extract_graph(exclude_patterns=...)` follow the same syntax.
 - **`from package import module`** is a dependency on the module, not on
   `package/__init__.py`. Dependency and cycle rules can find more real
   violations, and false cycles through `__init__.py` re-exports disappear.
@@ -406,13 +410,16 @@ violation or a pattern to correct:
   them.
 - **Files that do not parse** fail the rules that check them. Run the tests with
   the Python version the project targets, fix the file, or exclude it in
-  `.archignore`. `CheckOptions(allow_unparsable_files=True)` skips them, as 1.x
-  did.
+  `.archignore`. For files that need a newer Python,
+  `CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))` skips them on
+  the older versions, as 1.x did on every version.
 - **Empty tests.** A pattern that matches nothing fails the rule as an empty
   test, also the target of a `should_not()` rule: "must not depend on `legacy`"
-  fails when there is no `legacy` folder. Correct the pattern, remove the rule,
-  or pass `CheckOptions(allow_empty_tests=True)`. A layer that a rule uses but
-  nothing defines, and a project path that does not exist, raise `UserError`.
+  fails when there is no `legacy` folder. External module patterns are the
+  exception: a rule may ban a package before anyone imports it. Correct the
+  pattern, remove the rule, or pass `CheckOptions(allow_empty_tests=True)`. A
+  layer that a rule uses but nothing defines, and a project path that does not
+  exist, raise `UserError`.
 
 ## 🐹 Use Cases
 
@@ -638,12 +645,15 @@ the file, line and column and the parser's message, instead of being skipped:
 ```
   1. Unparsable file: this rule cannot check it
      src/my_app/api/routes.py:12:23   SyntaxError: multiple exception types must be parenthesized
-     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore. If the file is meant for newer Python versions only, CheckOptions(allow_unparsable_files=True) skips files that do not parse.
+     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore. If the file is meant for newer Python versions only, skip files that do not parse on the older versions: CheckOptions(allow_unparsable_files=sys.version_info < (3, 14)).
 ```
 
 If the project has files for newer Python versions than some that run the tests,
-`CheckOptions(allow_unparsable_files=True)` skips the files the running Python
-cannot parse, as 1.x did. `.archignore` would exclude them on every version.
+skip the files that do not parse on those older versions, as 1.x did on every
+version: `CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))` for
+files that need Python 3.14. The option skips every file that does not parse,
+also one with a real syntax error, so keep it off on the newest version.
+`.archignore` would exclude the files on every version.
 
 For known migration shims, you can suppress one import edge locally:
 
@@ -1199,7 +1209,7 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **Code metrics** | ✅ Counts, LCOM, distance metrics | ❌ No | ❌ No | ❌ No |
 | **Custom rules and metrics** | ✅ Full support | ❌ No | ⚠️ Custom contracts | ⚠️ Limited custom rule composition |
 | **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ✅ `DiagramRule` |
-| **Empty test protection** | ✅ Any empty selection fails by default | ⚠️ Warns on unknown modules | ✅ Errors on unknown modules and missing layers | ✅ Errors on unknown modules |
+| **Empty test protection** | ✅ Empty selections of files, classes, layers and slices fail by default | ⚠️ Warns on unknown modules | ✅ Errors on unknown modules and missing layers | ✅ Errors on unknown modules |
 | **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests); `allow_unparsable_files` skips them | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
 | **Graph/reporting** | ✅ DOT, Mermaid, D2, CSV, JSON, HTML graph reports + metrics HTML | ✅ DOT, JSON, web graph | ✅ Browser UI | ⚠️ Optional graph visualization |
 | **Best fit** | Architecture tests, CI fitness functions, metrics, diagrams | Modular monolith dependency governance | Config-driven import contracts | pytest import-boundary checks |

@@ -323,7 +323,8 @@ class TestUnparsableFiles:
             CheckOptions(allow_unparsable_files=True)
         )
 
-        assert not any(isinstance(v, UnparsableFileViolation) for v in violations)
+        # The skipped file is still selected, so the rule is no empty test either.
+        assert violations == []
 
     def test_class_name_filters_do_not_hide_a_file_that_does_not_parse(self, tmp_path):
         (tmp_path / "model.py").write_text(self.BROKEN, encoding="utf-8")

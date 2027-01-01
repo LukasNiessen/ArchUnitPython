@@ -175,6 +175,17 @@ def _empty_test(violation: EmptyTestViolation) -> list[Line]:
     return [(("warning", first),), *((("text", line),) for line in rest)]
 
 
+def _next_minor_version(version: str) -> str:
+    """The version after the minor version of ``version``, as a tuple: "(3, 14)" for
+    "3.13.2". A file that does not parse on 3.13 but is meant for newer versions
+    needs 3.14 or later."""
+    try:
+        major, minor = (int(part) for part in version.split(".")[:2])
+    except ValueError:
+        return "(3, 14)"
+    return f"({major}, {minor + 1})"
+
+
 def _unparsable(violation: UnparsableFileViolation) -> list[Line]:
     """The kind, the file and the parser's message, then the advice as the last line."""
     location = ""
@@ -188,8 +199,9 @@ def _unparsable(violation: UnparsableFileViolation) -> list[Line]:
         hint = (
             f"Python {violation.python_version} cannot parse this file. Run the tests with "
             "the Python version the project targets, fix the file, or exclude it in "
-            ".archignore. If the file is meant for newer Python versions only, "
-            "CheckOptions(allow_unparsable_files=True) skips files that do not parse."
+            ".archignore. If the file is meant for newer Python versions only, skip files "
+            "that do not parse on the older versions: CheckOptions(allow_unparsable_files="
+            f"sys.version_info < {_next_minor_version(violation.python_version)})."
         )
     return [
         _kind("Unparsable file: this rule cannot check it"),

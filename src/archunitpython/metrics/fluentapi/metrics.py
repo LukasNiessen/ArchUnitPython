@@ -132,31 +132,38 @@ def _log_metric_value(
 
 def _get_filtered_classes(
     project_path: str | None, filters: list[Filter], options: CheckOptions | None
-) -> tuple[list[ClassInfo], list[Violation]]:
-    """Return the selected classes, and a violation for each selected file that does
-    not parse (its classes are unknown, so class-name filters do not apply to it)."""
+) -> tuple[list[ClassInfo], list[Violation], bool]:
+    """Return the selected classes, a violation for each selected file that does not
+    parse unless the options skip such files, and whether any selected file does not
+    parse, skipped or not. The classes of such a file are unknown, so class-name
+    filters do not apply to it, and a selection with one is no empty test."""
     classes, errors = _extract_class_info(project_path)
     file_filters = [f for f in filters if f.options.target != "classname"]
-    unparsable = _unparsable(errors, file_filters, options)
-    if not filters:
-        return classes, unparsable
-    return [
-        c
-        for c in classes
-        if all(matches_pattern_classname(c.name, c.file_path, f) for f in filters)
-    ], unparsable
+    selected_unparsable = _unparsable(errors, file_filters)
+    reported = selected_unparsable if reports_unparsable_files(options) else []
+    if filters:
+        classes = [
+            c
+            for c in classes
+            if all(matches_pattern_classname(c.name, c.file_path, f) for f in filters)
+        ]
+    return classes, reported, bool(selected_unparsable)
 
 
-def _unparsable(
-    errors: dict[str, ParseError], filters: list[Filter], options: CheckOptions | None
-) -> list[Violation]:
-    if not reports_unparsable_files(options):
-        return []
+def _unparsable(errors: dict[str, ParseError], filters: list[Filter]) -> list[Violation]:
+    """Return a violation for each file that does not parse and matches the filters."""
     return [
         unparsable_file(path, error)
         for path, error in errors.items()
         if all(matches_pattern(path, f) for f in filters)
     ]
+
+
+def _reported_unparsable(
+    errors: dict[str, ParseError], options: CheckOptions | None
+) -> list[Violation]:
+    """Return a violation for each file that does not parse, unless the options skip them."""
+    return _unparsable(errors, []) if reports_unparsable_files(options) else []
 
 
 def _describe_metric(noun: str, filters: list[Filter], expectation: str) -> RuleDescription:
@@ -266,9 +273,11 @@ class ClassMetricCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes, violations = _get_filtered_classes(self._project_path, self._filters, options)
+        classes, violations, unparsable = _get_filtered_classes(
+            self._project_path, self._filters, options
+        )
         # The classes of a file that does not parse are unknown: no empty test then.
-        empty = empty_selection(not classes and not violations, self._filters, options, noun=CLASS)
+        empty = empty_selection(not classes and not unparsable, self._filters, options, noun=CLASS)
         if empty is not None:
             return [empty]
 
@@ -502,7 +511,7 @@ class DistanceCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         files, errors = _extract_enhanced_class_info(self._project_path)
-        violations = _unparsable(errors, [], options)
+        violations = _reported_unparsable(errors, options)
 
         for file_result in files:
             dm = calculate_file_distance_metrics(file_result, files)
@@ -545,7 +554,7 @@ class ZoneCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         files, errors = _extract_enhanced_class_info(self._project_path)
-        violations = _unparsable(errors, [], options)
+        violations = _reported_unparsable(errors, options)
 
         for file_result in files:
             dm = calculate_file_distance_metrics(file_result, files)
@@ -642,9 +651,11 @@ class CustomMetricCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes, violations = _get_filtered_classes(self._project_path, self._filters, options)
+        classes, violations, unparsable = _get_filtered_classes(
+            self._project_path, self._filters, options
+        )
         # The classes of a file that does not parse are unknown: no empty test then.
-        empty = empty_selection(not classes and not violations, self._filters, options, noun=CLASS)
+        empty = empty_selection(not classes and not unparsable, self._filters, options, noun=CLASS)
         if empty is not None:
             return [empty]
 
@@ -690,9 +701,11 @@ class CustomAssertionCondition(RuleRationaleMixin):
 
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
-        classes, violations = _get_filtered_classes(self._project_path, self._filters, options)
+        classes, violations, unparsable = _get_filtered_classes(
+            self._project_path, self._filters, options
+        )
         # The classes of a file that does not parse are unknown: no empty test then.
-        empty = empty_selection(not classes and not violations, self._filters, options, noun=CLASS)
+        empty = empty_selection(not classes and not unparsable, self._filters, options, noun=CLASS)
         if empty is not None:
             return [empty]
 
