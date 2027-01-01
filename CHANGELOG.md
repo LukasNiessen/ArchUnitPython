@@ -1,3 +1,46 @@
+# [2.0.0](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.3...v2.0.0) (2027-01-01)
+
+
+### Bug Fixes
+
+* count files that allow_unparsable_files skips as selected ([b525366](https://github.com/LukasNiessen/ArchUnitPython/commit/b525366b4d736ca26769936f23cbedf6495d6f5c))
+* fail rules whose patterns match nothing instead of passing them ([26a195f](https://github.com/LukasNiessen/ArchUnitPython/commit/26a195fef88442e27f093ead9fc888f6d2460ad1))
+* give globs globstar semantics so folder patterns select their files ([81c4ad3](https://github.com/LukasNiessen/ArchUnitPython/commit/81c4ad3095831a08d27cda82703e6b472598af17))
+* ignore case in .archignore path patterns where name patterns do ([52f54aa](https://github.com/LukasNiessen/ArchUnitPython/commit/52f54aa0d4e5214dabbfa3b62157fec717716268))
+* ignore parser warnings so valid files are not reported as unparsable ([e26b5e4](https://github.com/LukasNiessen/ArchUnitPython/commit/e26b5e4c8824432bae841d20df558356de4085c1))
+* keep the warning filters intact when several threads parse ([e7eddd8](https://github.com/LukasNiessen/ArchUnitPython/commit/e7eddd80cd5b2dea4aee6fc0700322c23376b5c2))
+* match .archignore paths with the glob syntax of rules ([521aff2](https://github.com/LukasNiessen/ArchUnitPython/commit/521aff24a363e71b399970e0e6c1d2949d1b3535))
+* match external module patterns by whole dotted names ([8755734](https://github.com/LukasNiessen/ArchUnitPython/commit/8755734422b2e251ea90a0831fed23d192f4c260))
+* report files that do not parse instead of skipping them ([cdc2ad4](https://github.com/LukasNiessen/ArchUnitPython/commit/cdc2ad44c00f948a2ce0861fdc2e5b47a52236be))
+* resolve `from package import module` to the module by default ([1d13e1b](https://github.com/LukasNiessen/ArchUnitPython/commit/1d13e1b134c3b29c2a0e3040c771f11d03d46087))
+* suggest allow_unparsable_files for older Python versions only ([a72639d](https://github.com/LukasNiessen/ArchUnitPython/commit/a72639d6f6e092cd8a4f3e8fb426a47f87029e46))
+
+
+### Documentation
+
+* add upgrade notes for 2.0 ([1492876](https://github.com/LukasNiessen/ArchUnitPython/commit/1492876f5ff68d04a37ad2bc03cc6534287df5b7)), closes [#70](https://github.com/LukasNiessen/ArchUnitPython/issues/70)
+
+
+### Features
+
+* allow the standard library in external module rules with or_standard_library() ([5f27189](https://github.com/LukasNiessen/ArchUnitPython/commit/5f27189a8b9838d52104e0ca71b128d5b46512e0))
+* skip files that do not parse with CheckOptions(allow_unparsable_files=True) ([1288b95](https://github.com/LukasNiessen/ArchUnitPython/commit/1288b95bcd481a1885a71915ff25f41135e4c7d0))
+
+
+### BREAKING CHANGES
+
+* rules that passed on code that breaks them now fail. Globs
+use globstar semantics, in rules and in `.archignore`: `**` matches any
+number of folders, `*`, `?` and `[...]` stay within one, and a glob matches
+at a folder boundary. `from package import module` is a dependency on the
+module, not on `package/__init__.py`. External module patterns match whole
+dotted names. Files that do not parse fail the rules that check them;
+`CheckOptions(allow_unparsable_files=True)` skips them. A pattern that
+matches nothing fails the rule as an empty test, the target of a
+`should_not()` rule included, and undefined layers and missing project paths
+raise `UserError`. The README section "Upgrading From 1.x" says how to update
+rules.
+
 ## [1.9.3](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.2...v1.9.3) (2027-01-01)
 
 

@@ -1,6 +1,6 @@
 """ArchUnitPython - Architecture testing library for Python projects."""
 
-__version__ = "1.9.3"
+__version__ = "2.0.0"
 
 # Files API
 # Common
