@@ -17,6 +17,7 @@ from archunitpython.common.extraction.source import UnparsableFileError, parse_s
 from archunitpython.common.fluentapi.checkable import CheckOptions
 from archunitpython.common.logging.inspection import debug, debug_enabled
 from archunitpython.common.pattern_matching import matches_all_patterns
+from archunitpython.common.regex_factory import relative_path_glob_to_regex
 from archunitpython.common.types import Filter
 
 GraphCacheKey = tuple[str, tuple[str, ...], bool, bool]
@@ -566,7 +567,14 @@ def _should_exclude_path(
     *,
     is_dir: bool,
 ) -> bool:
-    """Check if a path matches any exclude pattern."""
+    """Check if a path matches any exclude pattern.
+
+    As in ``.gitignore``, a pattern without a slash matches a file or folder name at
+    any depth, and a pattern with one matches the path from the project root. Path
+    patterns use the glob syntax of rules: ``**/fixtures/**`` matches the folder
+    ``fixtures`` at any depth, the top level included, and ``*`` stays within one
+    folder.
+    """
     import fnmatch
 
     rel_path = _normalize(os.path.relpath(path, root))
@@ -592,9 +600,7 @@ def _should_exclude_path(
             continue
 
         if "/" in pattern or anchored:
-            if fnmatch.fnmatch(rel_path, pattern):
-                return True
-            if is_dir and rel_path == pattern:
+            if relative_path_glob_to_regex(pattern).match(rel_path):
                 return True
         elif fnmatch.fnmatch(name, pattern):
             return True

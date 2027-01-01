@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 
 from archunitpython.common.types import Filter, Pattern, PatternMatchingOptions
@@ -27,6 +28,17 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     body = _segments_to_regex(pattern[1:] if anchored else pattern, "/")
     start = "^/" if anchored else "(?:^|/)"
     return re.compile(f"{start}{body}\\Z", re.DOTALL)
+
+
+@functools.lru_cache(maxsize=512)
+def relative_path_glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a glob that matches a whole path relative to a folder, as in ``.archignore``.
+
+    The syntax is that of rule globs: ``**`` as a whole segment matches zero or
+    more folders, ``*`` and ``?`` stay within one. Use ``match()``, which anchors
+    the glob at the start of the path.
+    """
+    return re.compile(f"{_segments_to_regex(pattern, '/')}\\Z", re.DOTALL)
 
 
 def _module_glob_to_regex(pattern: str) -> re.Pattern[str]:

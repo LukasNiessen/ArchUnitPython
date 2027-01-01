@@ -293,7 +293,12 @@ migrations/*.py
 ```
 
 Patterns support comments, blank lines, glob syntax, root-relative paths, path
-patterns, and directory patterns with a trailing `/`.
+patterns, and directory patterns with a trailing `/`. As in `.gitignore`, a
+pattern without a slash matches a file or folder name at any depth, and a pattern
+with one matches the path from the project root. Path patterns use the glob syntax
+of rules: `**/fixtures/**` excludes every `fixtures` folder, the top-level one
+included, and `*` stays within one folder, so `migrations/*.py` does not exclude
+`migrations/archive/old.py`.
 
 ### Loading Common Rules From Config
 
