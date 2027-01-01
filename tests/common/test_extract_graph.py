@@ -122,12 +122,13 @@ def test_sibling_with_shared_path_prefix_remains_external(
         options=CheckOptions(clear_cache=True, extended_dependencies=extended_dependencies),
     )
 
-    assert any(
-        edge.source == _normalize(str(source))
-        and edge.target == _normalize(str(sibling_target))
-        and edge.external
+    # `app2` is outside the root `app`, although its path starts with the root's:
+    # an external module, recorded under its name.
+    assert [
+        (edge.target, edge.external)
         for edge in graph
-    )
+        if edge.source == _normalize(str(source)) and edge.target != edge.source
+    ] == [("app2", True)]
 
 
 def test_repeated_absolute_import_reuses_resolution_until_cache_clear(tmp_path, monkeypatch):

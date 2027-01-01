@@ -82,18 +82,29 @@ def rules_from_config(config_path: str) -> list[ConfiguredRule]:
     if not isinstance(raw_config, dict):
         raise UserError("Architecture config must be a JSON object.")
 
-    project_path = _optional_string(raw_config, "project_path") or os.getcwd()
+    project_paths = _project_paths(raw_config)
     rules = raw_config.get("rules")
     if not isinstance(rules, list):
         raise UserError("Architecture config must define a 'rules' list.")
 
     base_dir = str(path.parent if path.parent != Path("") else Path.cwd())
-    resolved_project_path = _resolve_project_path(base_dir, project_path)
+    resolved = [_resolve_project_path(base_dir, project_path) for project_path in project_paths]
+    resolved_project_path: str | list[str] = resolved[0] if len(resolved) == 1 else resolved
 
     return [_build_rule(resolved_project_path, item, index) for index, item in enumerate(rules, 1)]
 
 
-def _build_rule(project_path: str, item: Any, index: int) -> ConfiguredRule:
+def _project_paths(raw_config: dict[str, Any]) -> list[str]:
+    """Return the configured project roots: one string, or a list of source roots."""
+    value = raw_config.get("project_path")
+    if isinstance(value, list):
+        if not value or not all(isinstance(item, str) and item.strip() for item in value):
+            raise UserError("'project_path' must be a string or a non-empty list of strings.")
+        return value
+    return [_optional_string(raw_config, "project_path") or os.getcwd()]
+
+
+def _build_rule(project_path: str | list[str], item: Any, index: int) -> ConfiguredRule:
     if not isinstance(item, dict):
         raise UserError(f"Rule #{index} must be a JSON object.")
 

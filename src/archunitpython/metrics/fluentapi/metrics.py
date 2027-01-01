@@ -13,6 +13,7 @@ from typing import Any, Callable
 from archunitpython.common.assertion.empty_test import CLASS, FILE, empty_selection
 from archunitpython.common.assertion.unparsable import reports_unparsable_files, unparsable_file
 from archunitpython.common.assertion.violation import Violation
+from archunitpython.common.extraction.extract_graph import require_single_root
 from archunitpython.common.extraction.graph import ParseError
 from archunitpython.common.extraction.source import UnparsableFileError, parse_source
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
@@ -63,7 +64,12 @@ from archunitpython.metrics.extraction.extract_class_info import (
 
 
 def metrics(project_path: str | None = None) -> "MetricsBuilder":
-    """Entry point for metrics rules."""
+    """Entry point for metrics rules.
+
+    Raises:
+        UserError: If ``project_path`` is not one path; metrics take one root.
+    """
+    require_single_root(project_path, "metrics()")
     return MetricsBuilder(project_path)
 
 
