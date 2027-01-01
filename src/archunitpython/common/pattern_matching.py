@@ -35,6 +35,7 @@ def matches_pattern(file_path: str, filter_: Filter) -> bool:
     - 'filename': only the filename
     - 'path': the full normalized path
     - 'path-no-filename': the directory portion only
+    - 'module': the string as given, a dotted module name
     - 'classname': not applicable for file paths (always uses full path)
     """
     target = filter_.options.target
@@ -45,6 +46,8 @@ def matches_pattern(file_path: str, filter_: Filter) -> bool:
         target_string = normalize_path(file_path)
     elif target == "path-no-filename":
         target_string = path_without_filename(file_path)
+    elif target == "module":
+        target_string = file_path
     else:
         target_string = normalize_path(file_path)
 

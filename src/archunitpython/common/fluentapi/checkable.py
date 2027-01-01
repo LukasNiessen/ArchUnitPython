@@ -19,10 +19,15 @@ class CheckOptions:
     ignore_type_checking_imports: bool = False
     extended_dependencies: bool = False
     """Also find dependencies that the default analysis does not: more forms of dynamic
-    imports, attribute chains through imported packages (``app.db.query()`` after
-    ``import app``), and ``from package import module`` as a dependency on the module
-    rather than on the package's ``__init__.py``. Off by default, so that results stay
-    as in earlier versions."""
+    imports, and attribute chains through imported packages (``app.db.query()`` after
+    ``import app``). Off by default, since rules that pass without it can fail with
+    it."""
+    allow_unparsable_files: bool = False
+    """Skip files that cannot be read or that the running Python cannot parse, as if
+    they had no dependencies, instead of reporting each one as a violation. It skips
+    every such file, also one with a real syntax error, so for files that need a
+    newer Python, turn it on for the older versions only:
+    ``CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))``."""
 
 
 T = TypeVar("T", bound="RuleRationaleMixin")

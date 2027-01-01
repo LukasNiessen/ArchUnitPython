@@ -12,7 +12,11 @@ import re
 from dataclasses import dataclass, fields, is_dataclass
 
 from archunitpython.common.assertion.empty_test import DEPENDENCY_BETWEEN_FILES, plural
-from archunitpython.common.assertion.violation import EmptyTestViolation, Violation
+from archunitpython.common.assertion.violation import (
+    EmptyTestViolation,
+    UnparsableFileViolation,
+    Violation,
+)
 from archunitpython.common.extraction.graph import Edge, ImportLocation
 from archunitpython.common.fluentapi.rule_description import (
     display_path,
@@ -73,6 +77,8 @@ class ViolationFactory:
 def _describe(violation: Violation) -> list[Line]:
     if isinstance(violation, EmptyTestViolation):
         return _empty_test(violation)
+    if isinstance(violation, UnparsableFileViolation):
+        return _unparsable(violation)
     if isinstance(violation, ViolatingFileDependency):
         return [_kind("File dependency violation"), *_projected_edges([violation.dependency])]
     if isinstance(violation, ViolatingExternalModuleDependency):
@@ -144,9 +150,9 @@ def _empty_test(violation: EmptyTestViolation) -> list[Line]:
 
     noun = violation.noun
     nouns = plural(noun)
+    role = violation.role or f"the {nouns} this rule checks"
     first = (
-        f"Empty test: no {noun} matches {selection} (the {nouns} this rule checks), "
-        "so it checks nothing."
+        f"Empty test: no {noun} matches {selection} ({role}), so it checks nothing."
         if selection is not None
         else f"Empty test: this rule found no {nouns} to check, so it checks nothing."
     )
@@ -158,6 +164,45 @@ def _empty_test(violation: EmptyTestViolation) -> list[Line]:
         "you can turn this check off with CheckOptions(allow_empty_tests=True).",
     ]
     return [(("warning", first),), *((("text", line),) for line in rest)]
+
+
+def _next_minor_version(version: str) -> str:
+    """The version after the minor version of ``version``, as a tuple: "(3, 14)" for
+    "3.13.2". A file that does not parse on 3.13 but is meant for newer versions
+    needs 3.14 or later."""
+    try:
+        major, minor = (int(part) for part in version.split(".")[:2])
+    except ValueError:
+        return "(3, 14)"
+    return f"({major}, {minor + 1})"
+
+
+def _unparsable(violation: UnparsableFileViolation) -> list[Line]:
+    """The kind, the file and the parser's message, then the advice as the last line."""
+    location = ""
+    if violation.line is not None:
+        location = f":{violation.line}"
+        if violation.column is not None:
+            location += f":{violation.column}"
+    if violation.message.startswith("cannot read"):
+        hint = "Make the file readable, or exclude it in .archignore."
+    else:
+        hint = (
+            f"Python {violation.python_version} cannot parse this file. Run the tests with "
+            "the Python version the project targets, fix the file, or exclude it in "
+            ".archignore. If the file is meant for newer Python versions only, skip files "
+            "that do not parse on the older versions: CheckOptions(allow_unparsable_files="
+            f"sys.version_info < {_next_minor_version(violation.python_version)})."
+        )
+    return [
+        _kind("Unparsable file: this rule cannot check it"),
+        (
+            ("path", display_path(violation.file_path)),
+            ("muted", location),
+            ("text", f"   {violation.message}"),
+        ),
+        (("text", hint),),
+    ]
 
 
 def _written(item: object) -> str:

@@ -95,6 +95,29 @@ class TestRulesFromConfig:
 
         assert any(isinstance(v, ViolatingExternalModuleDependency) for v in violations)
 
+    def test_forbidden_external_dependency_matches_submodules_only(self):
+        self._write("src/utils/client.py", "import requests.adapters\nimport grequests\n")
+        config_path = self._write_config(
+            {
+                "project_path": "src",
+                "rules": [
+                    {
+                        "type": "forbidden_external_dependency",
+                        "source": "**/utils/**",
+                        "module": "requests",
+                    }
+                ],
+            }
+        )
+
+        violations = rules_from_config(config_path)[0].check()
+
+        assert [
+            v.dependency.target_label
+            for v in violations
+            if isinstance(v, ViolatingExternalModuleDependency)
+        ] == ["requests.adapters"]
+
     def test_rejects_missing_rules_list(self):
         config_path = self._write_config({"project_path": "src"})
 

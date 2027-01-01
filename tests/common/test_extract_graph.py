@@ -547,6 +547,50 @@ class TestArchignore:
 
         assert relative_files == {"keep.py"}
 
+    def test_archignore_paths_use_the_glob_syntax_of_rules(self):
+        self._write(
+            ".archignore",
+            "\n".join(["**/fixtures/**", "migrations/*.py", "src/**/generated"]),
+        )
+        for relative_path in [
+            "keep.py",
+            "fixtures/top.py",
+            "tests/fixtures/nested.py",
+            "migrations/0001_initial.py",
+            "migrations/archive/0000_old.py",
+            "src/generated/a.py",
+            "src/app/generated/b.py",
+            "src/app/generated_not/c.py",
+        ]:
+            self._write(relative_path)
+
+        excludes = _resolve_exclude_patterns(str(self._temp_dir), ["__pycache__"])
+        files = _find_python_files(str(self._temp_dir), excludes)
+        relative_files = {
+            Path(file_path).relative_to(self._temp_dir).as_posix() for file_path in files
+        }
+
+        # `**` matches zero or more folders; `*` stays within one, as in .gitignore.
+        assert relative_files == {
+            "keep.py",
+            "migrations/archive/0000_old.py",
+            "src/app/generated_not/c.py",
+        }
+
+    @pytest.mark.parametrize("ignore_case", [False, True], ids=["posix", "windows"])
+    def test_archignore_paths_ignore_case_where_names_do(self, monkeypatch, ignore_case):
+        # Name patterns go through fnmatch, which ignores case on Windows; path
+        # patterns do the same there.
+        extraction = importlib.import_module("archunitpython.common.extraction.extract_graph")
+        monkeypatch.setattr(extraction, "_IGNORE_CASE", ignore_case)
+        self._write(".archignore", "Migrations/*.py\n")
+        self._write("migrations/0001_initial.py")
+
+        excludes = _resolve_exclude_patterns(str(self._temp_dir), ["__pycache__"])
+        files = _find_python_files(str(self._temp_dir), excludes)
+
+        assert (files == []) is ignore_case
+
     def test_explicit_file_excludes_survive_default_directory_shortcut(self):
         self._write("keep.py")
         self._write("manual.py")

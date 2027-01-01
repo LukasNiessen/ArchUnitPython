@@ -35,8 +35,8 @@ def slice_by_pattern(pattern: str) -> MapFunction:
         if edge.external or edge.source == edge.target:
             return None
 
-        source_label = _extract_slice(normalize_path(edge.source), regex)
-        target_label = _extract_slice(normalize_path(edge.target), regex)
+        source_label = extract_slice(normalize_path(edge.source), regex)
+        target_label = extract_slice(normalize_path(edge.target), regex)
 
         if source_label is None or target_label is None:
             return None
@@ -68,8 +68,8 @@ def slice_by_regex(regexp: re.Pattern[str]) -> MapFunction:
         if edge.external or edge.source == edge.target:
             return None
 
-        source_label = _extract_slice(normalize_path(edge.source), regexp)
-        target_label = _extract_slice(normalize_path(edge.target), regexp)
+        source_label = extract_slice(normalize_path(edge.source), regexp)
+        target_label = extract_slice(normalize_path(edge.target), regexp)
 
         if source_label is None or target_label is None:
             return None
@@ -106,7 +106,7 @@ def slice_by_file_suffix(labeling: dict[str, str]) -> MapFunction:
     return mapper
 
 
-def _extract_slice(path: str, regex: re.Pattern[str]) -> str | None:
+def extract_slice(path: str, regex: re.Pattern[str]) -> str | None:
     """Extract slice name from path using regex first capture group."""
     match = regex.search(path)
     if match and match.groups():

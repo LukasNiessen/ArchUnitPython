@@ -9,6 +9,8 @@ from archunitpython.common.extraction.extract_graph import (
     _find_python_files,
     _resolve_exclude_patterns,
 )
+from archunitpython.common.extraction.graph import ParseError
+from archunitpython.common.extraction.source import UnparsableFileError, parse_source
 from archunitpython.common.logging.inspection import debug
 from archunitpython.metrics.common.types import (
     ClassInfo,
@@ -31,21 +33,26 @@ def extract_class_info(
         exclude_patterns: Directory/file names to exclude.
 
     Returns:
-        List of ClassInfo for every class found.
+        List of ClassInfo for every class found. Files that do not parse are left out.
     """
-    if project_path is None:
-        project_path = os.getcwd()
+    return _extract_class_info(project_path, exclude_patterns=exclude_patterns)[0]
 
-    project_path = os.path.abspath(project_path)
-    excludes = _resolve_exclude_patterns(project_path, exclude_patterns)
-    py_files = _find_python_files(project_path, excludes)
 
+def _extract_class_info(
+    project_path: str | None = None,
+    *,
+    exclude_patterns: list[str] | None = None,
+) -> tuple[list[ClassInfo], dict[str, ParseError]]:
+    """Return the classes of a project, and why each file that does not parse failed."""
     classes: list[ClassInfo] = []
-    for file_path in py_files:
+    errors: dict[str, ParseError] = {}
+    for file_path in _project_files(project_path, exclude_patterns):
         debug("Analyzing classes in: %s", file_path)
-        classes.extend(_process_source_file(file_path))
-
-    return classes
+        try:
+            classes.extend(_process_source_file(file_path))
+        except UnparsableFileError as unparsable:
+            errors[file_path.replace("\\", "/")] = unparsable.error
+    return classes, errors
 
 
 def extract_enhanced_class_info(
@@ -53,36 +60,44 @@ def extract_enhanced_class_info(
     *,
     exclude_patterns: list[str] | None = None,
 ) -> list[FileAnalysisResult]:
-    """Enhanced extraction with abstractness and dependency information."""
-    if project_path is None:
-        project_path = os.getcwd()
+    """Enhanced extraction with abstractness and dependency information.
 
-    project_path = os.path.abspath(project_path)
-    excludes = _resolve_exclude_patterns(project_path, exclude_patterns)
-    py_files = _find_python_files(project_path, excludes)
+    Files that do not parse are left out.
+    """
+    return _extract_enhanced_class_info(project_path, exclude_patterns=exclude_patterns)[0]
 
+
+def _extract_enhanced_class_info(
+    project_path: str | None = None,
+    *,
+    exclude_patterns: list[str] | None = None,
+) -> tuple[list[FileAnalysisResult], dict[str, ParseError]]:
+    """Return the enhanced class info per file, and why each file that does not parse failed."""
     results: list[FileAnalysisResult] = []
-    for file_path in py_files:
+    errors: dict[str, ParseError] = {}
+    for file_path in _project_files(project_path, exclude_patterns):
         debug("Analyzing classes in: %s", file_path)
-        result = _process_source_file_enhanced(file_path)
+        try:
+            result = _process_source_file_enhanced(file_path)
+        except UnparsableFileError as unparsable:
+            errors[file_path.replace("\\", "/")] = unparsable.error
+            continue
         if result.classes:
             results.append(result)
+    return results, errors
 
-    return results
+
+def _project_files(project_path: str | None, exclude_patterns: list[str] | None) -> list[str]:
+    if project_path is None:
+        project_path = os.getcwd()
+    project_path = os.path.abspath(project_path)
+    excludes = _resolve_exclude_patterns(project_path, exclude_patterns)
+    return _find_python_files(project_path, excludes)
 
 
 def _process_source_file(file_path: str) -> list[ClassInfo]:
-    """Extract ClassInfo from a single Python file."""
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            source = f.read()
-    except (OSError, IOError):
-        return []
-
-    try:
-        tree = ast.parse(source, filename=file_path)
-    except SyntaxError:
-        return []
+    """Extract ClassInfo from a single Python file; raise UnparsableFileError if it fails."""
+    _, tree = parse_source(file_path)
 
     classes: list[ClassInfo] = []
     norm_path = file_path.replace("\\", "/")
@@ -103,20 +118,13 @@ def _process_source_file(file_path: str) -> list[ClassInfo]:
 
 
 def _process_source_file_enhanced(file_path: str) -> FileAnalysisResult:
-    """Extract enhanced class info from a single Python file."""
+    """Extract enhanced class info from a single Python file.
+
+    Raises UnparsableFileError if the file cannot be read or does not parse.
+    """
     norm_path = file_path.replace("\\", "/")
     result = FileAnalysisResult(file_path=norm_path)
-
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            source = f.read()
-    except (OSError, IOError):
-        return result
-
-    try:
-        tree = ast.parse(source, filename=file_path)
-    except SyntaxError:
-        return result
+    _, tree = parse_source(file_path)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):

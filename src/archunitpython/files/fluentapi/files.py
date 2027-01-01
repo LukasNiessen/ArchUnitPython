@@ -12,11 +12,21 @@ from __future__ import annotations
 
 from archunitpython.common.assertion.empty_test import (
     DEPENDENCY_BETWEEN_FILES,
+    DEPENDENCY_TARGETS,
     FILE,
     empty_selection,
 )
+from archunitpython.common.assertion.unparsable import (
+    reports_unparsable_files,
+    selected_unparsable_files,
+    unparsable_files,
+)
 from archunitpython.common.assertion.violation import Violation
-from archunitpython.common.extraction.extract_graph import extract_graph, extract_graph_for_sources
+from archunitpython.common.extraction.extract_graph import (
+    analysed_files,
+    extract_graph,
+    extract_graph_for_sources,
+)
 from archunitpython.common.extraction.graph import Graph
 from archunitpython.common.fluentapi.checkable import CheckOptions, RuleRationaleMixin
 from archunitpython.common.fluentapi.inspection import inspect_check
@@ -292,9 +302,12 @@ class DependOnExternalModuleConditionBuilder:
     def matching(self, module_name: Pattern) -> "DependOnExternalModuleCondition":
         """Target external modules by dotted module name pattern.
 
-        Multiple calls are combined with OR semantics.
+        A glob matches whole module names and their submodules: ``requests``
+        matches ``requests`` and ``requests.adapters``, not ``grequests``; ``*``
+        stays within one dotted segment. A compiled regex is searched in the module
+        name. Multiple calls are combined with OR semantics.
         """
-        self._module_filters.append(RegexFactory.path_matcher(module_name))
+        self._module_filters.append(RegexFactory.module_matcher(module_name))
         return DependOnExternalModuleCondition(
             self._project_path,
             self._filters,
@@ -341,6 +354,12 @@ class CycleFreeFileCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        selected_unparsable = selected_unparsable_files(
+            graph, lambda path: matches_all_patterns(path, self._filters)
+        )
+        unparsable: list[Violation] = (
+            list(selected_unparsable) if reports_unparsable_files(options) else []
+        )
         edges = project_edges(graph, per_internal_edge())
 
         # Filter edges to only those involving our filtered files
@@ -354,7 +373,9 @@ class CycleFreeFileCondition(RuleRationaleMixin):
 
         # Nothing to check if no matching file depends on another one; say which
         # it is: no file matches, or the files that match do not depend on each other.
-        if not edges:
+        # The dependencies of a file that does not parse are unknown, also when the
+        # options skip it: no empty test then.
+        if not edges and not selected_unparsable:
             noun = DEPENDENCY_BETWEEN_FILES if _selected_files(graph, self._filters) else FILE
             empty = empty_selection(True, self._filters, options, noun=noun)
             if empty is not None:
@@ -364,7 +385,7 @@ class CycleFreeFileCondition(RuleRationaleMixin):
         # could mean thousands of overlapping cycles (and a search that does not end)
         # for a few package imports; these still show every file that is on a cycle.
         cycles = project_shortest_cycles(edges)
-        return gather_cycle_violations(cycles)
+        return [*unparsable, *gather_cycle_violations(cycles)]
 
 
 class DependOnFileCondition(RuleRationaleMixin):
@@ -396,14 +417,43 @@ class DependOnFileCondition(RuleRationaleMixin):
         graph = extract_graph_for_sources(
             self._project_path, self._subject_filters, options=options
         )
-        edges = project_edges(graph, per_internal_edge())
-
-        return gather_depend_on_file_violations(
-            edges,
-            self._subject_filters,
-            self._object_filters,
-            self._is_negated,
+        unparsable = unparsable_files(
+            graph, lambda path: matches_all_patterns(path, self._subject_filters), options
         )
+        # A typo in either selection would make the rule check nothing.
+        files = analysed_files(self._project_path, options=options)
+        empty = [
+            violation
+            for violation in (
+                empty_selection(
+                    not any(matches_all_patterns(f, self._subject_filters) for f in files),
+                    self._subject_filters,
+                    options,
+                    is_negated=self._is_negated,
+                ),
+                empty_selection(
+                    not any(matches_all_patterns(f, self._object_filters) for f in files),
+                    self._object_filters,
+                    options,
+                    is_negated=self._is_negated,
+                    role=DEPENDENCY_TARGETS,
+                ),
+            )
+            if violation is not None
+        ]
+        if empty:
+            return [*unparsable, *empty]
+
+        edges = project_edges(graph, per_internal_edge())
+        return [
+            *unparsable,
+            *gather_depend_on_file_violations(
+                edges,
+                self._subject_filters,
+                self._object_filters,
+                self._is_negated,
+            ),
+        ]
 
 
 class DependOnExternalModuleCondition(RuleRationaleMixin):
@@ -420,15 +470,30 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
         self._subject_filters = subject_filters
         self._module_filters = module_filters
         self._is_negated = is_negated
+        self._standard_library = False
 
     def matching(self, module_name: Pattern) -> "DependOnExternalModuleCondition":
         """Add another external module pattern using OR semantics."""
-        self._module_filters.append(RegexFactory.path_matcher(module_name))
+        self._module_filters.append(RegexFactory.module_matcher(module_name))
+        return self
+
+    def or_standard_library(self) -> "DependOnExternalModuleCondition":
+        """Also match every module of Python's standard library.
+
+        In an allow-list, files may then use the standard library as well as the
+        listed modules: ``should().depend_on_external_modules().matching("pydantic")
+        .or_standard_library()``. In a ``should_not()`` rule, the standard library is
+        forbidden as well. The standard library is the running Python's, plus the
+        modules that the other supported versions add or have removed.
+        """
+        self._standard_library = True
         return self
 
     def _describe(self) -> RuleDescription:
         verb = "should not depend on" if self._is_negated else "should only depend on"
         modules = " or ".join(written_pattern(filter_) for filter_ in self._module_filters)
+        if self._standard_library:
+            modules += " or the standard library"
         subjects = describe_selection("files", self._subject_filters)
         return RuleDescription(
             f"{subjects} {verb} external modules matching {modules}",
@@ -438,14 +503,30 @@ class DependOnExternalModuleCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        # An external module that no file imports is fine (a rule can keep a package
+        # out before anyone uses it), but a selection of no files checks nothing.
+        empty = empty_selection(
+            not _selected_files(graph, self._subject_filters),
+            self._subject_filters,
+            options,
+            is_negated=self._is_negated,
+        )
+        if empty is not None:
+            return [empty]
         edges = project_edges(graph, per_external_edge())
 
-        return gather_depend_on_external_module_violations(
-            edges,
-            self._subject_filters,
-            self._module_filters,
-            self._is_negated,
-        )
+        return [
+            *unparsable_files(
+                graph, lambda path: matches_all_patterns(path, self._subject_filters), options
+            ),
+            *gather_depend_on_external_module_violations(
+                edges,
+                self._subject_filters,
+                self._module_filters,
+                self._is_negated,
+                standard_library=self._standard_library,
+            ),
+        ]
 
 
 class MatchPatternFileCondition(RuleRationaleMixin):
@@ -509,6 +590,14 @@ class CustomFileCheckableCondition(RuleRationaleMixin):
     @inspect_check
     def check(self, options: CheckOptions | None = None) -> list[Violation]:
         graph = extract_graph(self._project_path, options=options)
+        empty = empty_selection(
+            not _selected_files(graph, self._filters),
+            self._filters,
+            options,
+            is_negated=self._is_negated,
+        )
+        if empty is not None:
+            return [empty]
         nodes = project_to_nodes(graph)
 
         return gather_custom_file_violations(

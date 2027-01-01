@@ -122,7 +122,7 @@ Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing sha
 - **The rule and its reason.** A failure states the rule with your patterns as written, and the reason you gave with `.because(...)`. For an agent, that is often the only explanation of the rule it ever sees.
 - **The line to change.** Each offending import is printed as `path:line:column` with the import as written, so the agent edits the right line instead of guessing.
 - **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never the fix. A task that really calls for a rule change can still make one.
-- **No silent passes.** A naming or cycle rule with nothing to check fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A typo cannot turn such a rule into a permanent green.
+- **No silent passes.** A rule whose file, class, layer or slice pattern matches nothing fails as an empty test, says why, and ends with the opt-out, `CheckOptions(allow_empty_tests=True)`. A file that does not parse fails the rule instead of being skipped. So a typo in these patterns cannot turn a rule into a permanent green. External module patterns are the exception: a rule may ban a package before anyone imports it.
 - **Fewer blind spots.** With `CheckOptions(extended_dependencies=True)`, more dynamic imports and attribute chains count as dependencies, so a forbidden import is harder to slip past a rule.
 - **Plain text for machines.** Colors appear only in a terminal, and `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
 
@@ -259,6 +259,8 @@ assert len(violations) == 0
 Both `assert_passes()` and `.check()` accept configuration options:
 
 ```python
+import sys
+
 from archunitpython import CheckOptions
 
 options = CheckOptions(
@@ -266,6 +268,7 @@ options = CheckOptions(
     clear_cache=True,        # Clear the graph cache
     ignore_type_checking_imports=True,  # Ignore imports inside if TYPE_CHECKING
     extended_dependencies=True,  # Also find dependencies the default analysis misses
+    allow_unparsable_files=sys.version_info < (3, 14),  # Skip unparsable files before 3.14
 )
 
 violations = rule.check(options)
@@ -292,7 +295,14 @@ migrations/*.py
 ```
 
 Patterns support comments, blank lines, glob syntax, root-relative paths, path
-patterns, and directory patterns with a trailing `/`.
+patterns, and directory patterns with a trailing `/`. As in `.gitignore`, a
+pattern without a slash matches a file or folder name at any depth, and a pattern
+with one matches the path from the project root. Path patterns use the glob syntax
+of rules: `**/fixtures/**` excludes every `fixtures` folder, the top-level one
+included, and `*` stays within one folder, so `migrations/*.py` does not exclude
+`migrations/archive/old.py`. Unlike in `.gitignore`, a trailing `/**` also
+matches the path in front of it (`build/**` excludes a file named `build`), and
+patterns cannot be negated with `!`.
 
 ### Loading Common Rules From Config
 
@@ -351,6 +361,38 @@ assert_passes(rule)
 When the rule fails, the rationale is printed as `Because:` right under the rule,
 before the violations. Layered architectures (`project_layers`) and configured
 rules (`rules_from_config`) accept `.because(...)` as well.
+
+## ⬆️ Upgrading From 1.x
+
+2.0 closes false greens: rules that passed on code that breaks them. A suite that
+is green on 1.x can fail after the upgrade. Each failure is either a real
+violation or a pattern to correct:
+
+- **Globs.** `**` matches any number of folders, and `*`, `?` and `[...]` stay
+  within one. `**/domain/**` now selects the files directly in `domain/`. A glob
+  matches from a folder boundary, so `with_name("service.py")` no longer selects
+  `user_service.py`, and `in_path("src/*")` selects only the files directly in
+  `src/`; write `src/**` for all of them. Path patterns in `.archignore` and in
+  `extract_graph(exclude_patterns=...)` follow the same syntax.
+- **`from package import module`** is a dependency on the module, not on
+  `package/__init__.py`. Dependency and cycle rules can find more real
+  violations, and false cycles through `__init__.py` re-exports disappear.
+- **External modules.** `matching("requests")` matches `requests` and its
+  submodules, never `grequests`. An allow-list still reports the standard
+  library modules it does not list; add `.or_standard_library()` to allow all of
+  them.
+- **Files that do not parse** fail the rules that check them. Run the tests with
+  the Python version the project targets, fix the file, or exclude it in
+  `.archignore`. For files that need a newer Python,
+  `CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))` skips them on
+  the older versions, as 1.x did on every version.
+- **Empty tests.** A pattern that matches nothing fails the rule as an empty
+  test, also the target of a `should_not()` rule: "must not depend on `legacy`"
+  fails when there is no `legacy` folder. External module patterns are the
+  exception: a rule may ban a package before anyone imports it. Correct the
+  pattern, remove the rule, or pass `CheckOptions(allow_empty_tests=True)`. A
+  layer that a rule uses but nothing defines, and a project path that does not
+  exist, raise `UserError`.
 
 ## 🐹 Use Cases
 
@@ -463,6 +505,31 @@ def test_domain_does_not_import_requests():
     assert_passes(rule)
 ```
 
+`matching()` takes a dotted module name: `"requests"` matches `import requests`
+and `from requests.adapters import HTTPAdapter`, but not `import grequests`.
+`*` stays within one dotted segment (`"requests*"` also matches
+`requests_toolbelt`), and a compiled regex is searched in the module name.
+
+With `should()`, the rule is an allow-list: files may use only the listed
+modules. Add `.or_standard_library()` to allow Python's standard library as well:
+
+```python
+def test_domain_uses_only_pydantic_and_the_standard_library():
+    rule = (
+        project_files("src/")
+        .in_folder("**/domain/**")
+        .should()
+        .depend_on_external_modules()
+        .matching("pydantic")
+        .or_standard_library()
+    )
+    assert_passes(rule)
+```
+
+The standard library is the running Python's plus the modules that the other
+supported versions add or have removed, so the result does not depend on the
+Python version that runs the tests.
+
 ### TYPE_CHECKING-aware Analysis
 
 ```python
@@ -483,6 +550,12 @@ def test_type_only_dependencies_do_not_count_as_runtime_coupling():
 
 ArchUnitPython detects string-based dynamic imports such as `importlib.import_module("my_app.adapters.sql")` and `__import__("my_app.adapters.sql")`.
 
+`from my_app.adapters import sql, connect` is resolved name by name: a name that
+is a submodule or subpackage (`sql`) is a dependency on that module only, like
+`import my_app.adapters.sql`; any other name (`connect`, or `*`) is a dependency
+on the package's `__init__.py`. Names must match file and folder names exactly,
+as for Python's import system.
+
 #### Extended dependencies
 
 With `CheckOptions(extended_dependencies=True)`, ArchUnitPython also finds
@@ -495,12 +568,6 @@ default because rules that pass without it can fail with it:
   `fromlist` and `level`; `runpy.run_module(...)` and `pkgutil.resolve_name(...)`.
 - Attribute chains through imported names, such as
   `my_app.adapters.sql.connect()` after `import my_app`.
-- `from my_app.adapters import sql, connect` resolved name by name: a name that
-  is a submodule or subpackage (`sql`) is a dependency on that module only, like
-  `import my_app.adapters.sql`; any other name (`connect`, or `*`) is a
-  dependency on the package's `__init__.py`. Without the option, the statement
-  is a dependency on `my_app/adapters/__init__.py` (for packages without one, see
-  [Namespace Packages](#namespace-packages)).
 
 ```python
 assert_passes(rule, CheckOptions(extended_dependencies=True))
@@ -509,10 +576,26 @@ assert_passes(rule, CheckOptions(extended_dependencies=True))
 Invisible to the analysis either way: module names built at runtime (f-strings,
 variables), lookups in `sys.modules`, modules loaded from a file path
 (`importlib.util.spec_from_file_location`, `runpy.run_path`), lazy module
-attributes (PEP 562 `__getattr__`), `exec`/`eval`, the parent packages'
-`__init__.py` files that Python runs before importing a submodule, and files
-that do not parse with the Python version running the tests or that start with a
-UTF-8 byte order mark (they are skipped).
+attributes (PEP 562 `__getattr__`), `exec`/`eval`, and the parent packages'
+`__init__.py` files that Python runs before importing a submodule.
+
+Files are read as Python reads them, with a UTF-8 byte order mark or a coding
+declaration. A file that a rule has to analyse but that does not parse with the
+Python version running the tests fails the rule as an "Unparsable file", with
+the file, line and column and the parser's message, instead of being skipped:
+
+```
+  1. Unparsable file: this rule cannot check it
+     src/my_app/api/routes.py:12:23   SyntaxError: multiple exception types must be parenthesized
+     Python 3.13.2 cannot parse this file. Run the tests with the Python version the project targets, fix the file, or exclude it in .archignore. If the file is meant for newer Python versions only, skip files that do not parse on the older versions: CheckOptions(allow_unparsable_files=sys.version_info < (3, 14)).
+```
+
+If the project has files for newer Python versions than some that run the tests,
+skip the files that do not parse on those older versions, as 1.x did on every
+version: `CheckOptions(allow_unparsable_files=sys.version_info < (3, 14))` for
+files that need Python 3.14. The option skips every file that does not parse,
+also one with a real syntax error, so keep it off on the newest version.
+`.archignore` would exclude the files on every version.
 
 For known migration shims, you can suppress one import edge locally:
 
@@ -877,8 +960,13 @@ enforcement mechanism.
 We offer three targeting options for pattern matching across all modules:
 
 - **`with_name(pattern)`** - Pattern is checked against the filename (e.g. `service.py` from `src/services/service.py`)
-- **`in_path(pattern)`** - Pattern is checked against the full relative path (e.g. `src/services/service.py`)
+- **`in_path(pattern)`** - Pattern is checked against the file's path (e.g. `src/services/service.py`)
 - **`in_folder(pattern)`** - Pattern is checked against the path without filename (e.g. `src/services` from `src/services/service.py`)
+
+A glob that does not start with `/` matches the end of the path, beginning at a
+folder boundary: `services/*.py` and `src/services/*.py` both match
+`src/services/service.py`, but `ices/*.py` does not, and
+`with_name("service.py")` does not match `user_service.py`.
 
 For the metrics module there is an additional one:
 
@@ -909,8 +997,11 @@ import re
 #### Basic Wildcards
 
 - `*` - Matches any characters within a single path segment (except `/`)
-- `**` - Matches any characters across multiple path segments
-- `?` - Matches exactly one character
+- `**` - As a whole path segment, matches zero or more segments: `**/domain/**`
+  matches the files directly in any `domain` folder and those in its subfolders,
+  and `src/**/*.py` matches `src/app.py` as well as `src/a/b/app.py`
+- `?` - Matches exactly one character (except `/`)
+- `[abc]`, `[a-z]`, `[!abc]` - Match one character from, or not from, a set
 
 #### Common Glob Examples
 
@@ -923,7 +1014,7 @@ import re
 # Folder patterns
 .in_folder("**/services")       # Any services folder at any depth
 .in_folder("src/services")      # Exact src/services folder
-.in_folder("**/test/**")        # Any folder containing test in path
+.in_folder("**/test/**")        # Any test folder and its subfolders
 
 # Path patterns
 .in_path("src/**/*.py")                # Python files anywhere under src
@@ -1047,18 +1138,19 @@ ArchUnitPython is optimized for **architecture rules as tests**: rules live next
 | **ArchUnit-style fluent API** | ✅ Yes | ❌ No | ❌ No | ⚠️ Partial |
 | **Testing framework integration** | ✅ pytest, unittest, any runner | ⚠️ CI/pre-commit CLI | ⚠️ CI/pre-commit CLI | ⚠️ pytest-focused |
 | **Zero runtime dependencies** | ✅ Standard library only | ⚠️ No app runtime impact, Rust-backed tool | ❌ Tool dependencies | ❌ Tool dependencies |
-| **Circular dependency detection** | ✅ First-class | ✅ First-class | ⚠️ Contract/graph based | ⚠️ Import-rule based |
+| **Circular dependency detection** | ✅ First-class | ⚠️ Between declared modules, without the imports | ⚠️ Contract/graph based | ❌ No |
 | **File/folder dependency rules** | ✅ Glob + regex | ✅ Module config | ✅ Import contracts | ✅ Module rules |
 | **Named layer rules** | ✅ `project_layers()` | ✅ Supported | ✅ Supported | ✅ Supported |
-| **External dependency rules** | ✅ `depend_on_external_modules()` | ⚠️ Internal module focus | ⚠️ Import contract focus | ⚠️ Internal import focus |
-| **TYPE_CHECKING-aware analysis** | ✅ Configurable | ⚠️ Not the core API | ⚠️ Not the core API | ⚠️ Not the core API |
+| **External dependency rules** | ✅ `depend_on_external_modules()` | ✅ Supported, plus declared-vs-used checks | ✅ Supported | ✅ Supported |
+| **TYPE_CHECKING-aware analysis** | ✅ Configurable | ✅ `ignore_type_checking_imports`, on by default | ✅ `exclude_type_checking_imports` | ❌ No |
 | **Dynamic import detection** | ✅ `importlib` + `__import__` string calls (more with `extended_dependencies`) | ⚠️ Not the core workflow | ⚠️ Not the core workflow | ⚠️ Import analysis focused |
 | **Inline ignore directives** | ✅ `# archunit: ignore` | ✅ Supported | ⚠️ Config-based ignores | ⚠️ Rule/exclusion based |
-| **Naming convention checks** | ✅ Files and paths | ❌ No | ❌ No | ⚠️ Module-name oriented |
+| **Naming convention checks** | ✅ Files and paths | ❌ No | ❌ No | ❌ No |
 | **Code metrics** | ✅ Counts, LCOM, distance metrics | ❌ No | ❌ No | ❌ No |
 | **Custom rules and metrics** | ✅ Full support | ❌ No | ⚠️ Custom contracts | ⚠️ Limited custom rule composition |
-| **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ❌ No |
-| **Empty test protection** | ✅ Fails by default | ⚠️ Config validation | ⚠️ Contract validation | ⚠️ Not the main focus |
+| **PlantUML diagram validation** | ✅ Supported | ❌ No | ❌ No | ✅ `DiagramRule` |
+| **Empty test protection** | ✅ Empty selections of files, classes, layers and slices fail by default | ⚠️ Warns on unknown modules | ✅ Errors on unknown modules and missing layers | ✅ Errors on unknown modules |
+| **Files that do not parse** | ✅ Fail the rule with file, line and Python version (parsed by the Python running the tests); `allow_unparsable_files` skips them | ✅ Reported; parses newer syntax | ✅ Error; parses newer syntax | ⚠️ Raises `SyntaxError`, also on newer syntax |
 | **Graph/reporting** | ✅ DOT, Mermaid, D2, CSV, JSON, HTML graph reports + metrics HTML | ✅ DOT, JSON, web graph | ✅ Browser UI | ⚠️ Optional graph visualization |
 | **Best fit** | Architecture tests, CI fitness functions, metrics, diagrams | Modular monolith dependency governance | Config-driven import contracts | pytest import-boundary checks |
 
@@ -1080,8 +1172,8 @@ Found 2 architecture violation(s):
 
 Rule: files in folder '**/api' should not depend on files in folder '**/retrieval'
 Because: the API reaches retrieval only through services
-Compiled: '**/api' = /(?s:.*/api)\Z/
-          '**/retrieval' = /(?s:.*/retrieval)\Z/
+Compiled: '**/api' = /(?:^|/)(?:.*/)?api\Z/
+          '**/retrieval' = /(?:^|/)(?:.*/)?retrieval\Z/
 
   1. File dependency violation
      src/api/bad_shortcut.py:3:1 -> src/retrieval/vector_store.py   from src.retrieval.vector_store import search
@@ -1093,11 +1185,19 @@ Architecture rules record deliberate design decisions, so usually the right fix 
 
 Each violation starts with its kind, followed by one line per offending import
 (for metrics, the measured value).
-`Compiled:` shows the regular expression each glob was compiled to (it varies
-slightly between Python versions). As before, a naming rule (`have_name`,
-`be_in_folder`, `be_in_path`) that selects no file and a cycle rule whose files
-do not depend on each other fail as an "Empty test" instead of passing silently;
-the message says which of the two it is.
+`Compiled:` shows the regular expression each glob was compiled to; it is
+searched in the absolute path, with `/` as separator.
+
+A pattern that matches nothing, usually a typo, fails the rule as an "Empty
+test" instead of letting it pass silently: the files a rule checks, the files a
+dependency rule targets, every pattern of a layer, the files of a slicing and the
+slices a rule names, and the classes or files a metric rule measures. A cycle
+rule whose files do not depend on each other is an empty test, too. The message
+says which selection is empty. Distance metrics, which do not apply filters, have
+no empty test. If an empty selection is intended, turn the check off with
+`CheckOptions(allow_empty_tests=True)`. A layer that a rule uses but no
+`.layer(...).defined_by...` defines, and a project path that does not exist,
+raise a `UserError`.
 
 Colors are for terminals only. `NO_COLOR` set to a non-empty value turns them
 off; `FORCE_COLOR` turns them on (`FORCE_COLOR=0` or `false` turns them off);
