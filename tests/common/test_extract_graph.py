@@ -1203,6 +1203,98 @@ class TestConditionalImportGraphHandling:
         )
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="except* needs Python 3.11 or newer")
+class TestExceptStarConditionalImports:
+    """``try``/``except*`` blocks parse to ``ast.TryStar`` instead of ``ast.Try``."""
+
+    def setup_method(self):
+        clear_graph_cache()
+
+    def teardown_method(self):
+        temp_dir = getattr(self, "_temp_dir", None)
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def _edges(self, service_source: str) -> dict[str, Edge]:
+        temp_root = Path(__file__).resolve().parent / ".tmp"
+        temp_root.mkdir(exist_ok=True)
+        project_root = temp_root / f"project_{uuid4().hex}"
+        self._temp_dir = project_root
+        package_dir = project_root / "sample_project"
+        package_dir.mkdir(parents=True)
+        (package_dir / "__init__.py").write_text("", encoding="utf-8")
+        (package_dir / "fast_model.py").write_text("class FastUser:\n    pass\n", encoding="utf-8")
+        (package_dir / "fallback_model.py").write_text(
+            "class FallbackUser:\n    pass\n", encoding="utf-8"
+        )
+        (package_dir / "service.py").write_text(service_source, encoding="utf-8")
+
+        service_path = os.path.abspath(package_dir / "service.py").replace("\\", "/")
+        return {
+            os.path.basename(edge.target) if not edge.external else edge.target: edge
+            for edge in extract_graph(str(project_root))
+            if edge.source == service_path and edge.target != service_path
+        }
+
+    @pytest.mark.parametrize("exception_name", ["ImportError", "ModuleNotFoundError"])
+    def test_import_error_except_star_marks_imports_conditional(self, exception_name):
+        edges = self._edges(
+            "\n".join(
+                [
+                    "try:",
+                    "    from sample_project.fast_model import FastUser",
+                    f"except* {exception_name}:",
+                    "    from sample_project.fallback_model import FallbackUser",
+                    "",
+                ]
+            )
+        )
+
+        assert set(edges) == {"fast_model.py", "fallback_model.py"}
+        for edge in edges.values():
+            assert ImportKind.CONDITIONAL_IMPORT in edge.import_kinds
+            assert ImportKind.FROM_IMPORT in edge.import_kinds
+
+    def test_other_except_star_handler_is_not_conditional(self):
+        edges = self._edges(
+            "\n".join(
+                [
+                    "try:",
+                    "    from sample_project.fast_model import FastUser",
+                    "except* ValueError:",
+                    "    from sample_project.fallback_model import FallbackUser",
+                    "",
+                ]
+            )
+        )
+
+        assert set(edges) == {"fast_model.py", "fallback_model.py"}
+        for edge in edges.values():
+            assert ImportKind.CONDITIONAL_IMPORT not in edge.import_kinds
+
+    def test_mixed_except_star_handlers_only_mark_the_import_error_handler(self):
+        edges = self._edges(
+            "\n".join(
+                [
+                    "try:",
+                    "    from sample_project.fast_model import FastUser",
+                    "except* ImportError:",
+                    "    from sample_project.fallback_model import FallbackUser",
+                    "except* ValueError:",
+                    "    import json",
+                    "finally:",
+                    "    import os",
+                    "",
+                ]
+            )
+        )
+
+        assert ImportKind.CONDITIONAL_IMPORT in edges["fast_model.py"].import_kinds
+        assert ImportKind.CONDITIONAL_IMPORT in edges["fallback_model.py"].import_kinds
+        assert ImportKind.CONDITIONAL_IMPORT not in edges["json"].import_kinds
+        assert ImportKind.CONDITIONAL_IMPORT not in edges["os"].import_kinds
+
+
 class TestIgnoreDirectives:
     def setup_method(self):
         clear_graph_cache()

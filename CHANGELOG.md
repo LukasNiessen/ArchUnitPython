@@ -1,3 +1,10 @@
+## [1.9.2](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.1...v1.9.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* classify imports in except* ImportError blocks as conditional ([2d9c2e0](https://github.com/LukasNiessen/ArchUnitPython/commit/2d9c2e05a3d3c9f56d0efe894318290bab25cc0c)), closes [#63](https://github.com/LukasNiessen/ArchUnitPython/issues/63)
+
 ## [1.9.1](https://github.com/LukasNiessen/ArchUnitPython/compare/v1.9.0...v1.9.1) (2026-12-27)
 
 
