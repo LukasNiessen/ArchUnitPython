@@ -10,7 +10,7 @@ from archunitpython.common.extraction.extract_graph import clear_graph_cache
 from archunitpython.common.projection.types import ProjectedEdge
 from archunitpython.files.assertion import ViolatingTransitiveFileDependency
 from archunitpython.files.assertion.transitive_dependencies import (
-    gather_transitive_dependency_violations,
+    search_transitive_dependencies,
 )
 from archunitpython.testing.assertion import assert_passes
 
@@ -156,7 +156,7 @@ class TestTransitiveDependencies:
 
         violations = _ui_must_not_reach_db(root).in_folder("**/db/**").check()
 
-        # Of two equally near forbidden files, the one imported first.
+        # Of two equally near forbidden files, the first in graph order.
         assert _chains(root, violations) == [
             ["ui/view.py:1 -> service/orders.py", "service/orders.py:1 -> db/repo.py"],
         ]
@@ -330,6 +330,8 @@ class TestTransitiveDependencySelections:
 
         assert [type(v) for v in violations] == [UnparsableFileViolation]
         assert violations[0].file_path.endswith("service/orders.py")
+        options = CheckOptions(allow_unparsable_files=True)
+        assert _ui_must_not_reach_db(root).in_folder("**/db/**").check(options) == []
 
     def test_reports_a_checked_file_that_does_not_parse(self, tmp_path):
         root = _write(
@@ -341,6 +343,47 @@ class TestTransitiveDependencySelections:
 
         assert [type(v) for v in violations] == [UnparsableFileViolation]
         assert violations[0].file_path.endswith("ui/view.py")
+        options = CheckOptions(allow_unparsable_files=True)
+        assert _ui_must_not_reach_db(root).in_folder("**/db/**").check(options) == []
+
+    def test_a_file_that_does_not_parse_behind_a_forbidden_file_is_not_reported(self, tmp_path):
+        root = _write(
+            tmp_path,
+            {
+                "ui/view.py": "import db.repo\n",
+                "db/repo.py": "import broken\n",
+                "broken.py": "def broken(:\n",
+            },
+        )
+
+        violations = _ui_must_not_reach_db(root).in_folder("**/db/**").check()
+
+        assert [type(v) for v in violations] == [ViolatingTransitiveFileDependency]
+        assert _chains(root, violations) == [["ui/view.py:1 -> db/repo.py"]]
+
+    def test_a_checked_file_that_is_forbidden_too_is_not_reported_for_reaching_itself(
+        self, tmp_path
+    ):
+        root = _write(
+            tmp_path,
+            {
+                "helpers.py": "import legacy.a\nimport legacy.b\n",
+                "legacy/a.py": "import helpers\n",
+                "legacy/b.py": "",
+            },
+        )
+        rule = (
+            project_files(root)
+            .in_folder("legacy/**")
+            .should_not()
+            .transitively_depend_on_files()
+            .in_folder("legacy/**")
+        )
+
+        # helpers.py is as near to legacy/a.py as to legacy/b.py.
+        assert _chains(root, rule.check()) == [
+            ["legacy/a.py:1 -> helpers.py", "helpers.py:2 -> legacy/b.py"]
+        ]
 
 
 class TestTransitiveSearch:
@@ -350,7 +393,7 @@ class TestTransitiveSearch:
 
         edges = [edge("ui", "x"), edge("x", "y"), edge("ui", "s"), edge("s", "db"), edge("x", "db")]
 
-        search = gather_transitive_dependency_violations(
+        search = search_transitive_dependencies(
             edges, ["ui"], lambda label: label == "ui", lambda label: label == "db"
         )
 
@@ -361,7 +404,7 @@ class TestTransitiveSearch:
         def edge(source: str, target: str) -> ProjectedEdge:
             return ProjectedEdge(source_label=source, target_label=target)
 
-        search = gather_transitive_dependency_violations(
+        search = search_transitive_dependencies(
             [edge("ui", "broken"), edge("other", "db")],
             ["ui"],
             lambda label: label == "ui",

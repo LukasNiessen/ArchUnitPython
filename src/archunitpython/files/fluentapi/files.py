@@ -59,7 +59,7 @@ from archunitpython.files.assertion.depend_on_external_modules import (
 from archunitpython.files.assertion.depend_on_files import gather_depend_on_file_violations
 from archunitpython.files.assertion.matching_files import gather_regex_matching_violations
 from archunitpython.files.assertion.transitive_dependencies import (
-    gather_transitive_dependency_violations,
+    search_transitive_dependencies,
 )
 
 
@@ -552,7 +552,7 @@ class TransitiveDependOnFileCondition(RuleRationaleMixin):
             )
             return [*unparsable, *empty]
 
-        search = gather_transitive_dependency_violations(
+        search = search_transitive_dependencies(
             project_edges(graph, per_internal_edge()),
             subjects,
             self._is_subject,

@@ -527,13 +527,15 @@ to cut it:
      src/shop/shared/helpers.py:1:1 -> src/shop/infra/db.py   from shop.infra.db import Session
 ```
 
-There is one violation for each checked file that reaches a forbidden file: the
-shortest chain to the nearest one. A barrel that re-exports many forbidden files
-therefore gives one violation per checked file, not one per pair; after cutting
-a chain, run the rule again to see whether the file reaches another forbidden
-file. A chain ends at the first forbidden file on its way, and it starts at the
-last checked file on it: if `domain/a.py` imports `domain/b.py`, which reaches
-`infra/`, the violation is reported for `domain/b.py`.
+There is one violation for each checked file that reaches a forbidden file
+without passing another checked file: the shortest chain to the nearest one. A
+barrel that re-exports many forbidden files therefore gives one violation per
+checked file, not one per pair; after cutting a chain, run the rule again to see
+whether the file reaches another forbidden file. A chain ends at the first
+forbidden file on its way, and it starts at the last checked file on it: if
+`domain/a.py` imports `domain/b.py`, which reaches `infra/`, the violation is
+reported for `domain/b.py`. A file that is both checked and forbidden is not
+reported for reaching itself.
 
 ### Named Layer Rules
 

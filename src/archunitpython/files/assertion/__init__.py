@@ -20,7 +20,7 @@ from archunitpython.files.assertion.matching_files import (
 from archunitpython.files.assertion.transitive_dependencies import (
     TransitiveSearch,
     ViolatingTransitiveFileDependency,
-    gather_transitive_dependency_violations,
+    search_transitive_dependencies,
 )
 
 __all__ = [
@@ -38,5 +38,5 @@ __all__ = [
     "gather_depend_on_file_violations",
     "gather_depend_on_external_module_violations",
     "gather_regex_matching_violations",
-    "gather_transitive_dependency_violations",
+    "search_transitive_dependencies",
 ]
