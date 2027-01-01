@@ -243,12 +243,16 @@ def test_orders_do_not_use_billing():
 
 `project_files(...)`, `project_layers(...)` and `project_slices(...)` take a list,
 and so does `"project_path"` in a [config file](#loading-common-rules-from-config).
-An absolute import resolves against the roots in order, as with `sys.path`, and a
-module that is in none of them is external. The roots share one import namespace,
-as the entries of `sys.path` do, so a top-level package can be in only one of
-them: two services that each have an `app` package raise a `UserError`, and each
-needs rules of its own. Each root reads its own `.archignore`. `metrics(...)` and
-`project_graph(...)` take a single root.
+An absolute import resolves to the root that contains the module, and a module
+that is in none of them is external. The roots share one import namespace, as the
+entries of `sys.path` do, so a module can be in only one of them: if two services
+each have an `app` package, with or without `__init__.py`, an import such as
+`from app.infra.db import Session` raises a `UserError`, and each service needs
+rules of its own. A namespace package can span roots as long as each of its
+modules is in one root only. Each root reads its own `.archignore`. If one root
+lies inside another, the outer root's `.archignore` applies to the inner root's
+files too, except for entries that exclude the inner root itself or a folder above
+it, such as `libs/`. `metrics(...)` and `project_graph(...)` take a single root.
 
 ## 🎬 Demo
 

@@ -102,22 +102,70 @@ class TestGraphOverSeveralRoots:
             ("services/orders/src/orders/api.py", "shared.models", True),
         }
 
-    def test_the_first_root_that_contains_a_module_wins(self, tmp_path):
+    def test_a_module_in_one_root_resolves_in_any_root_order(self, tmp_path):
+        _write(tmp_path, {"a/app.py": "import util\n", "b/util.py": ""})
+
+        for order in (["a", "b"], ["b", "a"]):
+            clear_graph_cache()
+            assert _dependencies(tmp_path, _roots(tmp_path, order)) == {
+                ("a/app.py", "b/util.py", False)
+            }
+
+    def test_a_module_in_two_roots_raises_a_user_error(self, tmp_path):
+        _write(tmp_path, {"a/app.py": "import util\n", "a/util.py": "", "b/util.py": ""})
+
+        # Python imports the first root's util.py, also for code that means the other:
+        # a false red for one rule and a false green for another.
+        for order in (["a", "b"], ["b", "a"]):
+            clear_graph_cache()
+            with pytest.raises(UserError) as raised:
+                extract_graph(_roots(tmp_path, order))
+            message = str(raised.value)
+            assert "a/app.py' imports 'util', which two project roots contain" in message
+            assert "share one import namespace" in message
+
+    def test_the_longest_module_path_wins_across_roots(self, tmp_path):
         _write(
             tmp_path,
             {
-                "a/app.py": "import util\n",
-                "a/util.py": "",
-                "b/util.py": "",
+                "a/main.py": "import shop.api.missing\n",
+                "a/shop/api.py": "",
+                "b/shop/api/missing.py": "",
             },
         )
 
         assert _dependencies(tmp_path, _roots(tmp_path, ["a", "b"])) == {
-            ("a/app.py", "a/util.py", False)
+            ("a/main.py", "b/shop/api/missing.py", False)
         }
-        assert _dependencies(tmp_path, _roots(tmp_path, ["b", "a"])) == {
-            ("a/app.py", "b/util.py", False)
+
+    def test_attribute_chains_resolve_into_every_root(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "a/main.py": "import shared\n\nshared.models.Money()\n",
+                "b/shared/__init__.py": "",
+                "b/shared/models.py": "class Money: ...\n",
+            },
+        )
+        options = CheckOptions(extended_dependencies=True)
+
+        targets = {
+            _relative(tmp_path, edge.target)
+            for edge in extract_graph(_roots(tmp_path, ["a", "b"]), options=options)
+            if edge.source != edge.target
         }
+
+        assert targets == {"b/shared/__init__.py", "b/shared/models.py"}
+
+    def test_an_attribute_chain_into_a_module_in_two_roots_raises_a_user_error(self, tmp_path):
+        _write(
+            tmp_path,
+            {"a/main.py": "import lib\n\nlib.db.connect()\n", "a/lib/db.py": "", "b/lib/db.py": ""},
+        )
+        options = CheckOptions(extended_dependencies=True)
+
+        with pytest.raises(UserError, match=r"imports 'lib\.db', which two project roots contain"):
+            extract_graph(_roots(tmp_path, ["a", "b"]), options=options)
 
     def test_a_namespace_package_spans_roots(self, tmp_path):
         _write(
@@ -168,6 +216,53 @@ class TestGraphOverSeveralRoots:
         assert sorted(_relative(tmp_path, path) for path in files) == [
             "src/shop/__init__.py",
             "src/shop/api.py",
+        ]
+
+    def test_an_enclosing_roots_exclude_does_not_drop_a_listed_root(self, tmp_path):
+        # `libs/` in the repository's .archignore, written for rules on "." alone.
+        _write(
+            tmp_path,
+            {
+                ".archignore": "libs/\n",
+                "app/__init__.py": "",
+                "app/main.py": "from common import clock\n",
+                "libs/common/src/common/__init__.py": "",
+                "libs/common/src/common/clock.py": "import app.main\n",
+            },
+        )
+        roots = _roots(tmp_path, [".", "libs/common/src"])
+
+        violations = project_files(roots).should().have_no_cycles().check()
+
+        assert [type(violation) for violation in violations] == [ViolatingCycle]
+        assert sorted(
+            _relative(tmp_path, path)
+            for path in analysed_files(roots)
+            if path.startswith(str(tmp_path / "libs"))
+        ) == ["libs/common/src/common/__init__.py", "libs/common/src/common/clock.py"]
+
+    def test_a_listed_root_inside_a_default_exclude_is_analysed(self, tmp_path):
+        _write(tmp_path, {"app/main.py": "import models\n", "build/generated/models.py": ""})
+
+        assert _dependencies(tmp_path, _roots(tmp_path, [".", "build/generated"])) == {
+            ("app/main.py", "build/generated/models.py", False)
+        }
+
+    def test_an_enclosing_roots_other_excludes_apply_below_a_listed_root(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                ".archignore": "libs/\n**/generated/\n*_pb2.py\n",
+                "libs/common/src/common/__init__.py": "",
+                "libs/common/src/common/api_pb2.py": "def broken(:\n",
+                "libs/common/src/common/generated/broken.py": "def broken(:\n",
+            },
+        )
+
+        files = analysed_files(_roots(tmp_path, [".", "libs/common/src"]))
+
+        assert [_relative(tmp_path, path) for path in files] == [
+            "libs/common/src/common/__init__.py"
         ]
 
     def test_project_roots_are_absolute_ordered_and_unique(self, tmp_path):
@@ -227,6 +322,19 @@ class TestGraphOverSeveralRoots:
             extract_graph(set(_roots(tmp_path, ROOTS)))
 
     @pytest.mark.parametrize(
+        ("project_path", "message"),
+        [
+            (["src", None], "contains None, a NoneType"),
+            ([b"src"], "contains b'src', a bytes"),
+            (b"src", "not bytes"),
+        ],
+        ids=["None", "bytes in a list", "bytes"],
+    )
+    def test_roots_that_are_not_paths_raise_a_user_error(self, project_path, message):
+        with pytest.raises(UserError, match=re.escape(message)):
+            project_roots(project_path)
+
+    @pytest.mark.parametrize(
         ("entry_point", "name"),
         [(metrics, "metrics()"), (project_graph, "project_graph()")],
         ids=["metrics", "project_graph"],
@@ -256,13 +364,68 @@ class TestGraphOverSeveralRoots:
         with pytest.raises(UserError) as raised:
             project_files(roots).should().have_no_cycles().check()
         message = str(raised.value)
-        assert "The package 'app' is top-level in two project roots" in message
+        assert (
+            "billing/app/domain.py' imports 'app.infra.db', which two project roots contain"
+            in message
+        )
         assert "share one import namespace" in message
         assert "Check each of these roots in rules of its own." in message
 
         # One root at a time works.
         for root in roots:
             project_files(root).should().have_no_cycles().check()
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            {
+                "orders/app/infra/db.py": "",
+                "billing/app/domain.py": "from app.infra.db import Session\n",
+                "billing/app/infra/db.py": "",
+            },
+            {
+                "orders/acme/app/__init__.py": "",
+                "orders/acme/app/db.py": "",
+                "billing/acme/app/__init__.py": "",
+                "billing/acme/app/domain.py": "from acme.app.db import Session\n",
+                "billing/acme/app/db.py": "",
+            },
+            {
+                "orders/app/infra/db.py": "",
+                "billing/app/__init__.py": "",
+                "billing/app/domain.py": "from app.infra.db import Session\n",
+                "billing/app/infra/__init__.py": "",
+                "billing/app/infra/db.py": "",
+            },
+        ],
+        ids=[
+            "namespace packages",
+            "regular packages in a namespace package",
+            "a namespace and a regular package",
+        ],
+    )
+    def test_a_module_that_two_roots_contain_raises_a_user_error(self, tmp_path, files):
+        _write(tmp_path, files)
+
+        with pytest.raises(UserError, match="billing/.*/domain.py' imports '.*app.*'"):
+            project_files(_roots(tmp_path, ["orders", "billing"])).should().have_no_cycles().check()
+
+    def test_roots_that_are_packages_may_repeat_subpackage_names(self, tmp_path):
+        _write(
+            tmp_path,
+            {
+                "src/orders/__init__.py": "",
+                "src/orders/domain/__init__.py": "",
+                "src/orders/domain/order.py": "from billing.domain.invoice import Invoice\n",
+                "src/billing/__init__.py": "",
+                "src/billing/domain/__init__.py": "",
+                "src/billing/domain/invoice.py": "class Invoice: ...\n",
+            },
+        )
+
+        assert _dependencies(tmp_path, _roots(tmp_path, ["src/orders", "src/billing"])) == {
+            ("src/orders/domain/order.py", "src/billing/domain/invoice.py", False)
+        }
 
     def test_a_package_excluded_in_one_root_may_repeat(self, tmp_path):
         _write(
