@@ -105,6 +105,9 @@ class MetricsBuilder:
     def distance(self) -> "DistanceMetricsBuilder":
         return DistanceMetricsBuilder(self._project_path, list(self._filters))
 
+    def cumulative(self) -> "CumulativeMetricsBuilder":
+        return CumulativeMetricsBuilder(self._project_path, list(self._filters))
+
     def custom_metric(
         self,
         name: str,
@@ -574,6 +577,149 @@ class ZoneCondition(RuleRationaleMixin):
                 )
 
         return violations
+
+
+# --- Cumulative dependency metrics ---
+
+
+_CUMULATIVE_METRIC_NAMES = {
+    "ccd": "cumulative component dependency",
+    "acd": "average component dependency",
+    "racd": "relative average component dependency",
+    "nccd": "normalized cumulative component dependency",
+}
+
+
+class CumulativeMetricsBuilder:
+    def __init__(self, project_path: str | None, filters: list[Filter]) -> None:
+        self._project_path = project_path
+        self._filters = filters
+
+    def ccd(self) -> "CumulativeThresholdBuilder":
+        return CumulativeThresholdBuilder(self._project_path, self._filters, "ccd")
+
+    def acd(self) -> "CumulativeThresholdBuilder":
+        return CumulativeThresholdBuilder(self._project_path, self._filters, "acd")
+
+    def racd(self) -> "CumulativeThresholdBuilder":
+        return CumulativeThresholdBuilder(self._project_path, self._filters, "racd")
+
+    def nccd(self) -> "CumulativeThresholdBuilder":
+        return CumulativeThresholdBuilder(self._project_path, self._filters, "nccd")
+
+
+class CumulativeThresholdBuilder:
+    def __init__(self, project_path: str | None, filters: list[Filter], metric_attr: str) -> None:
+        self._project_path = project_path
+        self._filters = filters
+        self._metric_attr = metric_attr
+
+    def should_be_below(self, threshold: float) -> "CumulativeCondition":
+        return CumulativeCondition(
+            self._project_path, self._filters, self._metric_attr, threshold, "below"
+        )
+
+    def should_be_above(self, threshold: float) -> "CumulativeCondition":
+        return CumulativeCondition(
+            self._project_path, self._filters, self._metric_attr, threshold, "above"
+        )
+
+    def should_be(self, threshold: float) -> "CumulativeCondition":
+        return CumulativeCondition(
+            self._project_path, self._filters, self._metric_attr, threshold, "equal"
+        )
+
+
+class CumulativeCondition(RuleRationaleMixin):
+    """Checkable for one whole-graph cumulative dependency metric."""
+
+    def __init__(
+        self,
+        project_path: str | None,
+        filters: list[Filter],
+        metric_attr: str,
+        threshold: float,
+        comparison: MetricComparison,
+    ) -> None:
+        self._project_path = project_path
+        self._filters = filters
+        self._metric_attr = metric_attr
+        self._threshold = threshold
+        self._comparison: MetricComparison = comparison
+
+    def _describe(self) -> RuleDescription:
+        metric = _CUMULATIVE_METRIC_NAMES.get(self._metric_attr, self._metric_attr)
+        threshold = describe_threshold(self._comparison, self._threshold)
+        return _describe_metric("the component graph", self._filters, f"have {metric} {threshold}")
+
+    def value(self) -> float:
+        """Return the metric for the selected internal components."""
+        return float(getattr(self._metrics(), self._metric_attr))
+
+    def as_report(self) -> dict[str, float]:
+        """Return CCD, ACD, RACD and NCCD for the existing report export."""
+        metrics = self._metrics()
+        return {
+            "CCD": metrics.ccd,
+            "ACD": metrics.acd,
+            "RACD": metrics.racd,
+            "NCCD": metrics.nccd,
+        }
+
+    def _metrics(self) -> Any:
+        from archunitpython.metrics.calculation.cumulative import (
+            calculate_cumulative_dependency_metrics,
+        )
+
+        graph = _component_edges(self._project_path, self._filters)
+        return calculate_cumulative_dependency_metrics(graph)
+
+    @inspect_check
+    def check(self, options: CheckOptions | None = None) -> list[Violation]:
+        del options
+        value = self.value()
+        debug(
+            "Metric %s for the component graph: value=%s; threshold=%s (%s)",
+            self._metric_attr,
+            value,
+            self._threshold,
+            self._comparison,
+        )
+        if not check_threshold(value, self._threshold, self._comparison):
+            return []
+        return [
+            MetricViolation(
+                class_name="",
+                file_path=self._project_path or "",
+                metric_name=self._metric_attr,
+                metric_value=value,
+                threshold=self._threshold,
+                comparison=self._comparison,
+            )
+        ]
+
+
+def _component_edges(project_path: str | None, filters: list[Filter]) -> dict[str, set[str]]:
+    """Return internal file dependencies, keeping only files that match the filters."""
+    from archunitpython.common.extraction.extract_graph import extract_graph
+
+    graph = extract_graph(project_path)
+    selected: set[str] = set()
+    for edge in graph:
+        if edge.external:
+            continue
+        path = edge.source.replace("\\", "/")
+        if not filters or all(matches_pattern(path, item) for item in filters):
+            selected.add(path)
+    edges = {path: set() for path in selected}
+    for edge in graph:
+        if edge.external or edge.source == edge.target:
+            continue
+        source = edge.source.replace("\\", "/")
+        target = edge.target.replace("\\", "/")
+        if source in selected and target in selected:
+            edges[source].add(target)
+    return edges
 
 
 # --- Custom Metrics ---
